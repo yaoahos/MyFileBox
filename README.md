@@ -4,11 +4,11 @@ MyFileBox 是一个面向群晖 NAS 用户的文件管理客户端。当前提�
 
 - 项目名：`MyFileBox`
 - 包名：`com.yaoahos.myfilebox`
-- 当前版本：`1.1.5`（versionCode 7）
+- 当前版本：`1.1.6`（versionCode 8）
 - 最低系统：Android 8.0（API 26）
 - 编译 / 目标 SDK：Android 15（API 35）
-- 最新发布资产：`MyFileBox-1.1.5-release.apk` · 3,342,353 字节
-- SHA-256：`924af4f2aa143ef0af653bc65275d173c802d658b4c60b1ecb8db59497ab474b`（对应 1.1.5）
+- 最新发布资产：`MyFileBox-1.1.6-release.apk` · 3,295,575 字节
+- SHA-256：`f2b1a4b91aa6a8c3eddbb8afc66b8b1bae582b29e29b008a0b1ae752cab02d58`（对应 1.1.6）
 - 发布下载：[Releases](https://github.com/yaoahos/MyFileBox/releases)
 
 > MyFileBox 为独立开发的第三方客户端，与相关品牌厂商均无关联。
@@ -19,11 +19,11 @@ MyFileBox 是一个面向群晖 NAS 用户的文件管理客户端。当前提�
 
 | 本地文件 | 群晖登录 | 网络位置 |
 | :---: | :---: | :---: |
-| ![本地文件](docs/screenshots/01-local.jpg) | ![群晖登录](docs/screenshots/02-syno-login.jpg) | ![网络位置](docs/screenshots/03-network.jpg) |
+| <img src="docs/screenshots/01-local.jpg" width="240" alt="本地文件" /> | <img src="docs/screenshots/02-syno-login.jpg" width="240" alt="群晖登录" /> | <img src="docs/screenshots/03-network.jpg" width="240" alt="网络位置" /> |
 
 | 设置 | 主题与外观 | 备份与同步 |
 | :---: | :---: | :---: |
-| ![设置](docs/screenshots/04-settings.jpg) | ![主题与外观](docs/screenshots/05-theme.jpg) | ![备份与同步](docs/screenshots/06-backup-sync.jpg) |
+| <img src="docs/screenshots/04-settings.jpg" width="240" alt="设置" /> | <img src="docs/screenshots/05-theme.jpg" width="240" alt="主题与外观" /> | <img src="docs/screenshots/06-backup-sync.jpg" width="240" alt="备份与同步" /> |
 
 * * *
 
@@ -163,7 +163,7 @@ gradle :apps:android:assembleRelease
 
 环境要求、校验命令与权限说明见 [BUILD.md](BUILD.md)。
 
-产物：`apps/android/build/outputs/apk/release/android-release.apk`
+产物：`apps/android/build/outputs/apk/release/MyFileBox-<版本>-release.apk`（调试包为 `MyFileBox-<版本>-debug.apk`）
 
 **项目结构**（Gradle 多模块，`:core` 为纯 Kotlin/JVM 库，`:apps:android` 为 Android 应用）：
 
@@ -176,7 +176,7 @@ MyFileBox/                                  仓库根目录
 │   ├── proguard-rules.pro                  混淆保留规则（传输 / 协议库）
 │   └── src/
 │       ├── main/
-│       │   ├── AndroidManifest.xml         权限、组件与 17 档桌面图标入口
+│       │   ├── AndroidManifest.xml         权限、组件与启动入口
 │       │   ├── assets/updateLog.md         应用内「更新日志」弹窗的数据源
 │       │   ├── kotlin/com/yaoahos/myfilebox/android/
 │       │   │   ├── MainActivity.kt 等      应用入口、Application、前台传输服务与通知
@@ -184,12 +184,11 @@ MyFileBox/                                  仓库根目录
 │       │   │   ├── ui/                     Compose 页面与组件、AppViewModel、设置页
 │       │   │   │   └── theme/              配色方案、动态取色、壁纸取色
 │       │   │   └── update/                 GitHub 更新检查、版本比较、日志解析
-│       │   └── res/                        adaptive 图标、17 档图标色值、主题、FileProvider
-│       └── test/                           JVM 单元测试（数据源规则、图标分档、日志解析）
+│       │   └── res/                        自适应图标与品牌图、主题、FileProvider
+│       └── test/                           JVM 单元测试（数据源规则、主题色口径、日志解析）
 ├── core/                                   纯 Kotlin/JVM 共享核心
 │   └── src/main/kotlin/com/yaoahos/myfilebox/core/
-│       ├── Models.kt                       数据模型与偏好定义
-│       └── IconTint.kt                     图标主题色算法与色相分档
+│       └── Models.kt                       数据模型与偏好定义
 ├── BUILD.md                                环境、构建命令与权限说明
 ├── CHANGELOG.md                            完整版本日志
 ├── LICENSE
@@ -216,6 +215,18 @@ MyFileBox/                                  仓库根目录
 * * *
 
 ## 七、版本记录
+
+**2026/11/30 · 1.1.6**
+- 优化：应用图标换用新版设计，桌面图标与登录页、关于页的图标比例一致
+- 优化：移除「图标跟随主题色」开关，图标固定为新版
+- 优化：页面切换、底栏切换、提示条与侧边栏的动画统一为同一套节奏
+- 优化：保存设置改到后台执行，连续调整选项时界面不再卡顿
+- 修复：关闭侧边栏时遮罩先于抽屉消失，后半段直接压在没有变暗的页面上
+- 修复：搜索结果在索引加载完成后不刷新，要重新输入关键词才出现
+- 修复：在 NAS 上修改过的文件，再次打开显示的仍是旧内容
+- 修复：复制大目录时进度长时间停在 0，中途失败会留下不完整的副本
+- 修复：视频较多的目录可能因为缩略图占用内存过高而闪退
+- 修复：本机凭据存储异常时，已保存的网络位置会被清空，现在会保留原数据并给出提示
 
 **2026/11/25 · 1.1.5**
 - 修复：自收藏或分类视图进入目录后，面包屑未按真实路径显示
@@ -284,10 +295,10 @@ MyFileBox/                                  仓库根目录
 - 群晖支持 IP / 域名 / QuickConnect 登录及官方收藏、回收站
 - 打开方式可指定默认应用，未知类型按后缀识别
 - 提供深浅色外观、预置配色、自定义颜色与动态取色
-- 应用图标可随主题色变化，桌面图标按色相分档切换
+- 应用图标为自适应图标（蓝底 + 白色双文件夹），桌面与界面内同比例
 - 下拉刷新仅作用于当前页；网络切换后自动重建通道并重载目录
 - 连接失败区分离线、飞行模式、地址端口错误、认证失败与服务端异常
 - 统一时间格式与分隔线样式，分类排序采用 4×2 网格
 - 连接凭据加密存储于本机，文件直连传输不经过第三方服务器
 
-本处只列最近 5 个版本。更早的版本与完整日志见 [Releases](https://github.com/yaoahos/MyFileBox/releases)。
+本处只列最近的版本。更早的版本与完整日志见 [Releases](https://github.com/yaoahos/MyFileBox/releases)。

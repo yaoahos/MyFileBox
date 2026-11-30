@@ -17,7 +17,7 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 gradle :apps:android:assembleRelease --no-daemon
 ```
 
-产物：`apps/android/build/outputs/apk/release/android-release.apk`
+产物：`apps/android/build/outputs/apk/release/MyFileBox-<版本>-release.apk`（调试包为 `MyFileBox-<版本>-debug.apk`）
 
 ## 校验
 
