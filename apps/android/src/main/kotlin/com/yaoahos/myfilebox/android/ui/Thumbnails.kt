@@ -36,9 +36,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** 缩略图内存缓存：key = path + size，最多 120 张，避免列表滚动反复解码。 */
+/**
+ * 缩略图内存缓存。
+ *
+ * 上限按**字节**而不是条目数：条目数计数在缩略图尺寸变大或视频帧偏大时完全失真，
+ * 120 张 192×192 的位图约 17MB，而同样 120 张 512 宽的图会直接吃掉上百 MB。
+ * 这里按 ARGB_8888（宽×高×4）估算，封顶 16MB。
+ */
 private object ThumbCache {
-    private val lru = object : LruCache<String, ImageBitmap>(120) {}
+    private val lru = object : LruCache<String, ImageBitmap>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            value.width * value.height * 4
+    }
     fun get(key: String): ImageBitmap? = lru.get(key)
     fun put(key: String, bitmap: ImageBitmap) {
         lru.put(key, bitmap)
@@ -76,12 +85,46 @@ private fun decodeImage(path: String, size: Dp): ImageBitmap? = try {
     null
 }
 
-/** 取视频一帧作为缩略图。 */
-private fun decodeVideo(path: String): ImageBitmap? {
+/**
+ * 取视频一帧作为缩略图。
+ *
+ * 两个坑：
+ * 1. `getFrameAtTime()` 返回的是**解码后的原始分辨率**，一部 4K 视频单帧就是
+ *    3840×2160×4 ≈ 33MB，缓存里放十来张就足以 OOM。API 27 起改用
+ *    `getScaledFrameAtTime` 直接取缩放帧；26 只能取原帧再缩放。
+ * 2. 缩放必须**保持画面比例**（短边缩到目标值），直接给正方形会把竖屏视频
+ *    压扁——显示侧用 ContentScale.Crop，压扁的位图裁不出正确画面。
+ */
+private fun decodeVideo(path: String, size: Dp): ImageBitmap? {
+    val target = (size.value * 2f).toInt().coerceAtLeast(96)
     val retriever = MediaMetadataRetriever()
     return try {
         retriever.setDataSource(path)
-        retriever.getFrameAtTime()?.asImageBitmap()
+        val videoW = retriever
+            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+        val videoH = retriever
+            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+        val known = videoW > 0 && videoH > 0
+        // 只缩小不放大：小视频放大会变糊，还白占内存。
+        val scale = if (known) (target.toFloat() / minOf(videoW, videoH)).coerceAtMost(1f) else 1f
+        val targetW = (videoW * scale).toInt().coerceAtLeast(1)
+        val targetH = (videoH * scale).toInt().coerceAtLeast(1)
+        val frame = if (known && android.os.Build.VERSION.SDK_INT >= 27) {
+            retriever.getScaledFrameAtTime(
+                0L,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                targetW,
+                targetH
+            )
+        } else {
+            retriever.getFrameAtTime()?.let { raw ->
+                if (!known) return@let raw
+                val scaled = android.graphics.Bitmap.createScaledBitmap(raw, targetW, targetH, true)
+                if (scaled !== raw) raw.recycle()
+                scaled
+            }
+        }
+        frame?.asImageBitmap()
     } catch (t: Throwable) {
         null
     } finally {
@@ -131,7 +174,7 @@ fun FileThumb(file: FileEntry, size: Dp, modifier: Modifier = Modifier, dark: Bo
             if (path.isNullOrBlank()) {
                 null
             } else if (file.kind == FileKind.VIDEO) {
-                decodeVideo(path)
+                decodeVideo(path, size)
             } else {
                 decodeImage(path, size)
             }

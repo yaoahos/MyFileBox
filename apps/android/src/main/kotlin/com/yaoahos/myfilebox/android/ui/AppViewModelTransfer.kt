@@ -31,7 +31,6 @@ import com.yaoahos.myfilebox.android.data.PREFS_NAME
 import com.yaoahos.myfilebox.android.data.SyncInterval
 import com.yaoahos.myfilebox.android.data.SyncSettings
 import com.yaoahos.myfilebox.android.data.DsmRepository
-import com.yaoahos.myfilebox.android.data.AppIconSwitcher
 import com.yaoahos.myfilebox.android.data.nameMatchesFilter
 import com.yaoahos.myfilebox.android.data.itemMatchesFilter
 import com.yaoahos.myfilebox.android.data.filterVisible
@@ -88,6 +87,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+
+
+/**
+ * 默认下载目录。
+ *
+ * 不要硬编码 `/sdcard/Download`：它是给「机身用户 0」的软链，工作资料（work profile）、
+ * 多用户或部分双开环境里指向的不是当前用户的存储。`getExternalStorageDirectory()`
+ * 返回的是当前进程所属用户的存储根，零 IO，主线程调也安全。
+ */
+private fun defaultDownloadPath(): String =
+    android.os.Environment.getExternalStorageDirectory().absolutePath + "/Download"
 
 
 internal fun AppViewModel.openTransferCenter() {
@@ -176,7 +186,7 @@ internal fun AppViewModel.rebuildTransferContext(task: TransferTask): Pair<Trans
                 val ctx = runCatching { FileContext.valueOf(task.sourceCtx) }.getOrNull() ?: return null
                 if (ctx == FileContext.LOCAL) return null
                 val destPath = downloadDirOf(task)
-                    ?: state.prefs.downloadFolder.ifBlank { "/sdcard/Download" }
+                    ?: state.prefs.downloadFolder.ifBlank { defaultDownloadPath() }
                 val dest = Destination(DestType.LOCAL, "", "本地", "下载位置", destPath)
                 TransferRequest(
                     mode = TransferMode.DOWNLOAD, items = items, ctx = ctx,
@@ -633,7 +643,7 @@ internal fun AppViewModel.redownloadTransfer(task: TransferTask) {
         // 回到原来那个下载目录；取不到就用设置的默认下载目录。
         val destPath = destination?.path?.takeIf { it.isNotBlank() }
             ?: downloadDirOf(task)
-            ?: state.prefs.downloadFolder.ifBlank { "/sdcard/Download" }
+            ?: state.prefs.downloadFolder.ifBlank { defaultDownloadPath() }
         val dest = Destination(
             type = DestType.LOCAL, key = "", label = "本地",
             meta = "下载位置", path = destPath
@@ -1368,7 +1378,7 @@ internal fun AppViewModel.retryTransferChild(task: TransferTask, child: Transfer
         if (task.mode == TransferMode.DOWNLOAD && ctx != FileContext.LOCAL) {
             val destPath = transferDestinations[task.id]?.path
                 ?: downloadDirOf(task)
-                ?: state.prefs.downloadFolder.ifBlank { "/sdcard/Download" }
+                ?: state.prefs.downloadFolder.ifBlank { defaultDownloadPath() }
             val dest = Destination(DestType.LOCAL, "", "本地", "下载位置", destPath)
             launchTransferTask(
                 mode = TransferMode.DOWNLOAD, title = child.name, detail = "重试该项",

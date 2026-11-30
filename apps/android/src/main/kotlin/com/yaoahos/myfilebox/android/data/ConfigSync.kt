@@ -584,9 +584,8 @@ private object BackupFailureNotifier {
             return
         }
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            manager.getNotificationChannel(CHANNEL_ID) == null
-        ) {
+        // 通知渠道从 Android 8（= minSdk 26）起才有，不必再判版本。
+        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
             manager.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "备份提醒", NotificationManager.IMPORTANCE_DEFAULT).apply {
                     description = "自动备份没有完成时提醒"

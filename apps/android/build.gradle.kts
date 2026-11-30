@@ -1,3 +1,4 @@
+import com.android.build.api.variant.impl.VariantOutputImpl
 import java.io.FileInputStream
 import java.util.Properties
 
@@ -34,6 +35,10 @@ val forceDebugSign = (project.findProperty("forceDebugSign") as String?) == "tru
 val debugBuild = (project.findProperty("debugBuild") as String?) == "true"
 val hasReleaseKeystore = releaseKeystore.exists() && keystoreProps.isNotEmpty() && !forceDebugSign && !debugBuild
 
+// 版本号只在这里写一份：defaultConfig 与产物命名共用，避免清单里的版本和 APK 文件名对不上。
+val appVersionCode = 8
+val appVersionName = "1.1.6"
+
 android {
     namespace = "com.yaoahos.myfilebox.android"
     compileSdk = 35
@@ -45,8 +50,8 @@ android {
         // 但本项目通过 GitHub Release 分发，不受 Play 政策约束；本机 SDK 也只装了 35。
         // 升 36 会触发 Android 16 的 edge-to-edge / FGS 行为变更，留到发版前专项适配。
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.1.5"
+        versionCode = appVersionCode
+        versionName = appVersionName
         // 调试包在「设置 → 关于」里也标出来，避免和正式版看混。
         if (debugBuild) versionNameSuffix = "-debug"
         // 应用显示名：默认走资源，调试包用独立名字，桌面上两个图标一眼可分。
@@ -133,6 +138,22 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+    }
+}
+
+/**
+ * 产物命名：AGP 默认按模块名输出 `android-release.apk`——既看不出是哪个应用，
+ * 也和 dist/ 的归档名（`MyFileBox-1.1.5-release.apk`）对不上，每次发版都得手工改名。
+ * 这里直接按归档口径命名：正式包 `MyFileBox-<ver>-release.apk`、调试包
+ * `MyFileBox-<ver>-debug.apk`，与 dist 里已有文件的规则保持一致。
+ */
+androidComponents {
+    onVariants { variant ->
+        val suffix = if (variant.buildType == "debug" || debugBuild) "-debug" else "-release"
+        variant.outputs.forEach { output ->
+            // AGP 8.7 的 VariantOutput 公开接口还没有 outputFileName，只能落到实现类上。
+            (output as VariantOutputImpl).outputFileName.set("MyFileBox-$appVersionName$suffix.apk")
+        }
     }
 }
 

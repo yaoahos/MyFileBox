@@ -77,7 +77,7 @@ object ConfigBackup {
 
     // ---- 各分区下辖的偏好键（与 AppViewModel 的 loadPrefs / persist 一一对应）
     private val THEME_KEYS = listOf(
-        "theme_mode", "theme_accent", "theme_dynamic", "theme_icon_follows"
+        "theme_mode", "theme_accent", "theme_dynamic"
     )
     private val TABS_KEYS = listOf(
         "tab_order", "show_local", "show_syno", "show_net", "default_tab"

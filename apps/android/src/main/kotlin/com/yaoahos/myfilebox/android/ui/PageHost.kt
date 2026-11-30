@@ -196,7 +196,7 @@ fun PageHost(
     // 我们的手势随之取消，因此不会出现「一次滑动退两层」。
     val density = LocalDensity.current
     val edgePx = with(density) { PageMotion.EDGE_DP.dp.toPx() }
-    val commitPx = with(density) { 56.dp.toPx() }
+    val commitPx = with(density) { PageMotion.EDGE_COMMIT_DP.dp.toPx() }
     val edgeBack = if (!canGoBack) {
         Modifier
     } else {

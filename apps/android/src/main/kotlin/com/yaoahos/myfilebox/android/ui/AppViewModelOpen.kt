@@ -29,7 +29,6 @@ import com.yaoahos.myfilebox.android.data.PREFS_NAME
 import com.yaoahos.myfilebox.android.data.SyncInterval
 import com.yaoahos.myfilebox.android.data.SyncSettings
 import com.yaoahos.myfilebox.android.data.DsmRepository
-import com.yaoahos.myfilebox.android.data.AppIconSwitcher
 import com.yaoahos.myfilebox.android.data.nameMatchesFilter
 import com.yaoahos.myfilebox.android.data.itemMatchesFilter
 import com.yaoahos.myfilebox.android.data.filterVisible
@@ -109,8 +108,8 @@ internal fun AppViewModel.canInstallPackages(): Boolean {
         // 并把用户踢去设置页自己找入口。权限声明已恢复，正常判断即可：
         // 已授权 → 直接装；未授权 → requestOpen 走应用内引导，一键直达设置页并自动续装。
         val app = getApplication<Application>()
-        return android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O ||
-            app.packageManager.canRequestPackageInstalls()
+        // minSdk 26 已是 Android 8，权限判断不需要再兜版本。
+        return app.packageManager.canRequestPackageInstalls()
     }
 
 
@@ -488,6 +487,33 @@ internal fun AppViewModel.resolveActivityComponent(pkg: String, intent: Intent):
     }.getOrNull()
 
 
+    /**
+     * 缓存文件名的「内容戳」：大小 + 修改时间。
+     *
+     * 只按文件名缓存会在远端文件被替换后继续打开旧内容——传输层遇到「同名同大小」
+     * 会跳过下载，用户看到的是改之前的样子，而且完全没有提示。把这两项写进文件名，
+     * 内容一变就是另一个缓存文件，自然会重新拉取。
+     * 修改时间取不到时（部分协议不返回）只用大小，至少覆盖掉绝大多数改动。
+     */
+private fun cacheStampOf(file: FileEntry): String =
+    if (file.modified > 0) "${file.sizeBytes}-${file.modified}" else "${file.sizeBytes}"
+
+
+/**
+ * 缓存文件名的安全化：去掉路径分隔符、限制长度。
+ *
+ * 上限要留出前缀空间（4096 字节的路径限制、单段 255 字节），但**扩展名必须保留**——
+ * 后续按后缀推断 MIME，截掉了就会交给错误的关联应用。
+ */
+private fun safeCacheName(name: String): String {
+    val clean = name.replace('/', '_').replace('\u0000', '_')
+    if (clean.length <= 80) return clean
+    val dot = clean.lastIndexOf('.')
+    val ext = if (dot > 0 && clean.length - dot <= 12) clean.substring(dot) else ""
+    return clean.take((80 - ext.length).coerceAtLeast(1)) + ext
+}
+
+
     /** 下载到缓存后打开（图片走相册，其它走系统关联应用）。 */
 internal fun AppViewModel.cacheThenOpen(
         file: FileEntry,
@@ -509,7 +535,7 @@ internal fun AppViewModel.cacheThenOpen(
         val connection = state.connections.firstOrNull { it.id == netId }
         val target = File(
             getApplication<Application>().cacheDir,
-            "open-${file.id.hashCode()}-${file.name}"
+            "open-${file.id.hashCode()}-${cacheStampOf(file)}-${safeCacheName(file.name)}"
         )
         val taskId = java.util.UUID.randomUUID().toString()
         // 先登记可见状态，再启动传输：进度上报和取消按钮都靠这个 id 关联。
@@ -793,8 +819,12 @@ internal fun AppViewModel.preparePreview(file: FileEntry, ctx: FileContext, netI
         if (file.path.startsWith("/") && File(file.path).exists()) return
         val session = state.session
         val connection = state.connections.firstOrNull { it.id == netId }
-        // 缓存文件名带上 id，避免同名文件互相覆盖导致预览串图。
-        val cache = File(getApplication<Application>().cacheDir, "preview-${file.id.hashCode()}-${file.name}")
+        // 缓存文件名带上 id 与内容戳：同路径不同文件不会互相覆盖，远端内容变了
+        // 也会换成新缓存（见 cacheStampOf）。
+        val cache = File(
+            getApplication<Application>().cacheDir,
+            "preview-${file.id.hashCode()}-${cacheStampOf(file)}-${safeCacheName(file.name)}"
+        )
         launchTransferTask(
             mode = TransferMode.DOWNLOAD,
             title = file.name,

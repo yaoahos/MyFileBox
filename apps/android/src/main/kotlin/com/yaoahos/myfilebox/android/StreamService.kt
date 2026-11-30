@@ -56,19 +56,25 @@ class StreamService : Service() {
             .setContentText("保持网络畅通以继续播放")
             .setOngoing(true)
             .build()
-        ServiceCompat.startForeground(
-            this,
-            NOTIF_ID,
-            notification,
-            if (android.os.Build.VERSION.SDK_INT >= 29) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            } else 0
-        )
+        // 与 TransferService 同理：前台服务声明在这类 ROM 上可能被拒，
+        // 回调里抛出去就是整段闪退，宁可退化成普通服务让播放先跑起来。
+        val started = runCatching {
+            ServiceCompat.startForeground(
+                this,
+                NOTIF_ID,
+                notification,
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                } else 0
+            )
+        }.isSuccess
+        if (!started) {
+            android.util.Log.w("MFB-STREAM", "startForeground denied, keep service without foreground")
+        }
         return START_NOT_STICKY
     }
 
     private fun ensureChannel() {
-        if (android.os.Build.VERSION.SDK_INT < 26) return
         val manager = getSystemService(NotificationManager::class.java) ?: return
         if (manager.getNotificationChannel(CHANNEL_ID) != null) return
         val channel = NotificationChannel(

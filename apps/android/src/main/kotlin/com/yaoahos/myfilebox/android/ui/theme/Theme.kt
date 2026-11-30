@@ -14,13 +14,10 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import com.yaoahos.myfilebox.android.ui.LocalAppIconTint
-import com.yaoahos.myfilebox.core.IconTint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -67,7 +64,6 @@ fun MyFileBoxTheme(
     accent: Long = 0xFF1F6BFF,
     dynamic: Boolean = false,
     darkTheme: Boolean = false,
-    iconFollowsTheme: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val accentColor = Color(accent)
@@ -138,17 +134,8 @@ fun MyFileBoxTheme(
         density = density.density,
         fontScale = (density.fontScale * 1.1f).coerceIn(1.0f, 1.35f)
     )
-    // 应用内品牌图标必须与桌面 alias 的颜色一模一样：桌面只能用静态档位色，
-    // 直接用 scheme.primary 会让外观页预览和关于页比桌面图标更鲜艳/更暗。
-    // 放在 scheme 之后算，动态取色时拿到的是壁纸派生色而不是旧的 accent。
-    val iconTint = if (iconFollowsTheme) {
-        Color(IconTint.buckets[IconTint.bucket(scheme.primary.toArgb())])
-    } else {
-        null
-    }
     CompositionLocalProvider(
         LocalDensity provides readableDensity,
-        LocalAppIconTint provides iconTint,
         LocalDynamicAccentState provides dynamicAccentState
     ) {
         MaterialTheme(

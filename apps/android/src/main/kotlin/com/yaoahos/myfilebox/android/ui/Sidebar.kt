@@ -7,8 +7,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -58,7 +56,13 @@ fun AppSidebar(
     onCheckUpdate: () -> Unit
 ) {
     Box(Modifier.fillMaxSize()) {
-        AnimatedVisibility(visible = open, enter = fadeIn(tween(160)), exit = fadeOut(tween(140))) {
+        AnimatedVisibility(
+            visible = open,
+            // 遮罩出场与抽屉同长（240ms）：只给 150ms 的话，抽屉还在滑、遮罩已经没了，
+            // 后半段抽屉压在没有变暗的页面上，像闪了一下。
+            enter = fadeIn(MotionTokens.FadeIn),
+            exit = fadeOut(MotionTokens.ModalFadeOut)
+        ) {
             Box(
                 Modifier
                     .fillMaxSize()
@@ -68,8 +72,10 @@ fun AppSidebar(
         }
         AnimatedVisibility(
             visible = open,
-            enter = slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it } + fadeIn(tween(180)),
-            exit = slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it } + fadeOut(tween(120))
+            enter = slideInHorizontally(MotionTokens.ModalSlideIn) { -it } + fadeIn(MotionTokens.FadeIn),
+            // 出场只滑不淡：抽屉是整块不透明面板，淡出会先变半透明再滑走，
+            // 和遮罩的透明度叠在一起更花；滑满一屏宽度已经足够消失干净。
+            exit = slideOutHorizontally(MotionTokens.ModalSlideOut) { -it }
         ) {
             Surface(
                 modifier = Modifier.fillMaxHeight().width(292.dp),

@@ -4,11 +4,9 @@ import com.yaoahos.myfilebox.core.displayLeaf
 
 import com.yaoahos.myfilebox.android.BuildConfig
 
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -645,7 +643,7 @@ private fun ReorderableRow(
     val shiftTarget = if (isActive) 0f else (shared?.shiftTargetFor(index) ?: 0f)
     val shift by animateFloatAsState(
         targetValue = shiftTarget,
-        animationSpec = spring<Float>(),
+        animationSpec = MotionTokens.SettleSpring,
         label = "reorder-shift-$index"
     )
 
@@ -782,7 +780,7 @@ private fun CategoryOrderGrid(order: List<String>, onMove: (from: Int, to: Int) 
                         animationSpec = if (dragging) {
                             snap()
                         } else {
-                            spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
+                            MotionTokens.SnapSpring
                         },
                         label = "cat-pos-$name"
                     )

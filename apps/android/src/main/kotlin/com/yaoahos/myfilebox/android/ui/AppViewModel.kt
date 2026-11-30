@@ -29,7 +29,6 @@ import com.yaoahos.myfilebox.android.data.PREFS_NAME
 import com.yaoahos.myfilebox.android.data.SyncInterval
 import com.yaoahos.myfilebox.android.data.SyncSettings
 import com.yaoahos.myfilebox.android.data.DsmRepository
-import com.yaoahos.myfilebox.android.data.AppIconSwitcher
 import com.yaoahos.myfilebox.android.data.nameMatchesFilter
 import com.yaoahos.myfilebox.android.data.itemMatchesFilter
 import com.yaoahos.myfilebox.android.data.filterVisible
@@ -657,6 +656,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var transfers by mutableStateOf(emptyList<TransferTask>())
         internal set
 
+    /**
+     * 网络位置列表读不出来（Keystore 密钥失效 / 密文损坏）时置位。
+     *
+     * 置位期间禁止把 `connections` 写回偏好：读失败拿到的是空列表，一旦回写就
+     * 等于把用户配好的连接永久删掉。用户主动新建、或从备份恢复后解除。
+     *
+     * 必须声明在 init 之前：init 里就会读它（[loadConnections] 在同一次初始化中置位），
+     * 放到下面那片成员区会按声明顺序变成「尚未初始化」。
+     */
+    internal var connectionsLocked = false
+
 
     init {
         val prefs = loadPrefs()
@@ -686,6 +696,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // 收藏里记的深层文件夹要按路径反查条目（首页快照只到根目录一层），
         // 冷启动先解析一次，首页的收藏计数与收藏页才不会缺项。
         refreshLocalFavorites()
+        // 密钥失效时网络位置读不出来。这里必须告诉用户「是解不开，不是没有」，
+        // 否则他只会看到列表空了，再添加一条新连接就把旧密文覆盖掉。
+        if (connectionsLocked) {
+            state = state.copy(message = "网络位置无法解密（系统密钥已变更），已暂停覆盖原有配置；重新添加连接可继续使用")
+        }
         // 「最近」先走媒体库索引，几百毫秒内就能出列表，不必等全盘扫描。
         refreshRecent()
         // 冷启动自动恢复群晖会话与网络位置状态，用户不用每次重开都重新建连接。

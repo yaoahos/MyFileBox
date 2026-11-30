@@ -31,7 +31,6 @@ import com.yaoahos.myfilebox.android.data.PREFS_NAME
 import com.yaoahos.myfilebox.android.data.SyncInterval
 import com.yaoahos.myfilebox.android.data.SyncSettings
 import com.yaoahos.myfilebox.android.data.DsmRepository
-import com.yaoahos.myfilebox.android.data.AppIconSwitcher
 import com.yaoahos.myfilebox.android.data.nameMatchesFilter
 import com.yaoahos.myfilebox.android.data.itemMatchesFilter
 import com.yaoahos.myfilebox.android.data.filterVisible

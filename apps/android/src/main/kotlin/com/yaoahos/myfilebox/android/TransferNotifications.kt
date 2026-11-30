@@ -40,10 +40,24 @@ object TransferNotifications {
     /** MainActivity 收到这个 extra 后交给 ViewModel 处理「点通知」。 */
     const val EXTRA_OPEN_TASK = "open_transfer_task"
 
-    private const val FINAL_ID_BASE = 4300
+    /**
+     * 终态通知 id 区间：4500..8595（[FINAL_ID_BASE] + hashCode 低 12 位）。
+     *
+     * 通知 id 在整个应用里是同一个命名空间，各模块必须错开，否则「下载完成」
+     * 会顶掉「新版本已下载」那条通知。当前占用：
+     *   4101 传输前台、4500..8595 传输终态、4401/4402 更新下载、
+     *   19782 备份提醒、40712 流播保活。
+     * 4300 那段是历史值，会让终态通知正好盖住更新的 4401/4402，已下移。
+     */
+    private const val FINAL_ID_BASE = 4500
 
-    /** 每个任务上一次发通知的 (进度百分比, 时间)，用于节流。 */
-    private val lastPosted = HashMap<String, Pair<Int, Long>>()
+    /**
+     * 每个任务上一次发通知的 (进度百分比, 时间)，用于节流。
+     *
+     * [update] 与 [notifyFinal] 都可能被多个传输线程同时调用，读写必须串行：
+     * 普通 HashMap 在并发 put/remove 下会损坏内部表（表现为偶发丢表项或死循环）。
+     */
+    private val lastPosted = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Long>>()
 
     fun ensureChannel(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -193,7 +207,10 @@ object TransferNotifications {
      * 顺手撤掉它，否则前台服务摘掉后它还会以「已完成」的样子留在栏里。
      */
     // 同 update()：权限判断在 canPost()，lint 看不到封装内部的 checkSelfPermission。
+    // 与 update() 互斥：两者都会动 lastPosted，并发下可能出现「已清掉的节流记录
+    // 又被写回来」，下一次进度就少发一帧。
     @Suppress("MissingPermission")
+    @Synchronized
     fun notifyFinal(context: Context, task: TransferTask, replacesProgress: Boolean = false) {
         lastPosted.remove(task.id)
         if (task.quiet || !canPost(context)) return

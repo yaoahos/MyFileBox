@@ -212,46 +212,6 @@ fun AppearanceScreen(state: MyFileBoxState, vm: AppViewModel) {
                 }
             }
 
-            // ---------------------------------------------------------- 应用图标
-            item {
-                SettingsSection("应用图标") {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { vm.setIconFollowsTheme(!theme.iconFollowsTheme) }
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // 拿应用内品牌图标本身当预览：拨一下开关就能看到底色换没换。
-                        AppBrandIcon(
-                            modifier = Modifier.size(34.dp),
-                            shape = RoundedCornerShape(11.dp)
-                        )
-                        Column(Modifier.weight(1f).padding(start = 11.dp)) {
-                            Text("图标跟随主题色", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                            Text(
-                                if (theme.iconFollowsTheme) "底色跟随当前色档" else "保持原始蓝色图标",
-                                fontSize = 12.sp,
-                                color = MutedText,
-                                modifier = Modifier.padding(top = 1.dp)
-                            )
-                        }
-                        Switch(
-                            checked = theme.iconFollowsTheme,
-                            onCheckedChange = vm::setIconFollowsTheme
-                        )
-                    }
-                    Text(
-                        "桌面图标按色相分档；切换后可能重排图标或使旧快捷方式失效。",
-                        fontSize = 12.sp,
-                        color = MutedText,
-                        lineHeight = 16.sp,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
-                            .padding(bottom = 8.dp)
-                    )
-                }
-            }
-
             // ---------------------------------------------------------- 预置配色
             item {
                 SettingsSection("主题配色") {

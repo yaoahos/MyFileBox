@@ -49,13 +49,25 @@ object SecretVault {
         }
     }
 
-    fun decrypt(value: String): String {
+    fun decrypt(value: String): String = decryptOrNull(value) ?: ""
+
+    /**
+     * 与 [decrypt] 相同，但把「密钥不可用 / 密文损坏」单独返回 `null`。
+     *
+     * 这个区分很重要：Keystore 里的别名会因换机、恢复出厂、部分 ROM 的密钥服务异常
+     * 而消失，此时所有密文都解不开。如果调用方拿到空串后当成「用户就是没设密码」，
+     * 再把空结果写回偏好，用户花时间配好的连接就永久没了。凡是「解密后要回写」
+     * 的场景都必须用这个重载，见 AppViewModel.loadConnections。
+     *
+     * 不以 `v1:` 开头的旧明文值照旧原样返回，那是升级迁移用的，不是失败。
+     */
+    fun decryptOrNull(value: String): String? {
         if (value.isEmpty()) return value
         // Legacy plaintext values are read once for migration, but never written again.
         if (!value.startsWith(PREFIX)) return value
-        return runCatching {
+        val result = runCatching {
             val payload = Base64.decode(value.removePrefix(PREFIX), Base64.NO_WRAP)
-            if (payload.size <= IV_BYTES) return ""
+            if (payload.size <= IV_BYTES) return@runCatching null
             val iv = payload.copyOfRange(0, IV_BYTES)
             val ciphertext = payload.copyOfRange(IV_BYTES, payload.size)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -64,8 +76,11 @@ object SecretVault {
         }.getOrElse {
             cachedKey = null
             lastFailure = "凭据解密失败：${it.message ?: "密钥已变更"}"
-            ""
+            null
         }
+        // 一次成功后不要把上一轮的失败原因一直挂着，否则 logcat 里会看到过期的告警。
+        if (result != null) lastFailure = null
+        return result
     }
 
     private fun key(): SecretKey {

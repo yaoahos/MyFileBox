@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    自适应图标：底色板 + 白色双文件夹前景 + Android 13 单色层。
+    前景按 72dp 可见区放图（1024 艺术板缩到 72/108），文件夹占可见区宽 78.6%，
+    与应用内品牌图 ic_app_brand.png 完全同比例，桌面与界面里不会一大一小。
+    底色板在可见区外由拟合出的渐变延展，任何遮罩下都不会露出接缝。
+-->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_bg" />
+    <foreground android:drawable="@drawable/ic_launcher_fg" />
+    <monochrome android:drawable="@drawable/ic_launcher_mono" />
+</adaptive-icon>

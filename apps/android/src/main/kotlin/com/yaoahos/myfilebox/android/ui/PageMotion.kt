@@ -1,7 +1,6 @@
 package com.yaoahos.myfilebox.android.ui
 
 import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -16,23 +15,26 @@ import androidx.compose.ui.unit.IntOffset
  * 底栏之间例外，方向只跟底栏的左右顺序走——见 [PageMotionKind.Tab]。
  */
 object PageMotion {
-    /** 前进与返回都是 300ms，tween 缓动。 */
-    const val DURATION_MS = 300
+    /** 前进与返回都是 300ms，tween 缓动。时长取自 [MotionTokens.PAGE_MS]。 */
+    const val DURATION_MS = MotionTokens.PAGE_MS
     /**
      * 底栏切换单独用更短的时长。底栏是平级入口，用户常连续快速点击：
      * 300ms 期间状态已切到目标栏、画面还在滑动，重复点击会被
      * selectTab 的「已是当前栏」挡掉，主观上就像「卡在上一栏 / 切不过去」。
      * 缩短到 180ms 让画面尽快追上状态，压缩这段不同步窗口。
      */
-    const val TAB_DURATION_MS = 180
-    val Easing = FastOutSlowInEasing
+    const val TAB_DURATION_MS = MotionTokens.TAB_MS
+    val Easing = MotionTokens.Easing
 
     /** 左边缘手势返回的可响应区域。 */
     const val EDGE_DP = 20f
 
-    /** 松手提交阈值：位移 > 30% 屏宽，或速度 > 800px/s。 */
-    const val COMMIT_RATIO = 0.30f
-    const val COMMIT_VELOCITY = 800f
+    /**
+     * 边缘兜底手势的提交阈值（dp）。系统返回手势由系统判方位与速度，
+     * 这里只补部分 ROM 漏手势的空档，扫够一段位移就当作「要返回」，
+     * 不再做比例 / 速度判定（自绘跟手预览已撤掉，旧的 COMMIT_* 常量随之作废）。
+     */
+    const val EDGE_COMMIT_DP = 56f
 }
 
 /** 页面转场规格 —— 与 Navigation Compose 的四个参数一一对应：

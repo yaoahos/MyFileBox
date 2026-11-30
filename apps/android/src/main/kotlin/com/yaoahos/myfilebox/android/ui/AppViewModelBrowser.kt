@@ -36,7 +36,6 @@ import com.yaoahos.myfilebox.android.data.PREFS_NAME
 import com.yaoahos.myfilebox.android.data.SyncInterval
 import com.yaoahos.myfilebox.android.data.SyncSettings
 import com.yaoahos.myfilebox.android.data.DsmRepository
-import com.yaoahos.myfilebox.android.data.AppIconSwitcher
 import com.yaoahos.myfilebox.android.data.nameMatchesFilter
 import com.yaoahos.myfilebox.android.data.itemMatchesFilter
 import com.yaoahos.myfilebox.android.data.filterVisible
@@ -392,7 +391,7 @@ internal fun AppViewModel.openLocalFolderPath(path: String, title: String) {
         // 而不是把目录挂在「收藏」下面。path 也换成真实层级——页面 key 由它构成，
         // 同名收藏（两个「Temp」）靠它区分，否则会被当成同一个页面。
         val origin = state.browser
-        val fromVirtual = origin?.isVirtualPage() == true
+        val fromVirtual = origin != null && origin.isVirtualPage()
         val next = BrowserState(
             title = pageTitle,
             // 面包屑第一层是模块名，这里同步用它，避免 path 与面包屑两套叫法。
@@ -405,7 +404,7 @@ internal fun AppViewModel.openLocalFolderPath(path: String, title: String) {
             items = emptyList(),
             location = path
         )
-        pushBrowser(next, if (fromVirtual) stackForJumpFromVirtual(origin!!, next) else null)
+        pushBrowser(next, if (fromVirtual && origin != null) stackForJumpFromVirtual(origin, next) else null)
         state = state.copy(loading = true)
         viewModelScope.launch {
             val items = withContext(Dispatchers.IO) { local.list(path) }

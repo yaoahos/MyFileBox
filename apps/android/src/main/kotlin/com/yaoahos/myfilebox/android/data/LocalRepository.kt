@@ -449,22 +449,25 @@ class LocalRepository(private val context: Context) {
         }
         // 加密 zip：JDK 的 ZipOutputStream 没有加密 API，走 zip4j 的 AES-256。
         // 文件名保留原有的相对路径与隐藏文件过滤，取消仍靠逐项查旗标。
-        val zip = net.lingala.zip4j.ZipFile(target, password)
-        // 与无密码分支一致：写入统一用 UTF-8，读取侧仍按 zipCharsetOf 探测 GBK。
-        zip.charset = Charsets.UTF_8
-        val parameters = net.lingala.zip4j.model.ZipParameters().apply {
-            isEncryptFiles = true
-            encryptionMethod = net.lingala.zip4j.model.enums.EncryptionMethod.AES
-            aesKeyStrength = net.lingala.zip4j.model.enums.AesKeyStrength.KEY_STRENGTH_256
-            compressionMethod = net.lingala.zip4j.model.enums.CompressionMethod.DEFLATE
-        }
-        entries.forEach { entry ->
-            val collected = mutableListOf<Pair<File, String>>()
-            collectZipSources(File(entry.path), entry.name, abort, collected)
-            collected.forEach { (file, path) ->
-                if (abort?.invoke() == true) throw TransferAbortedException()
-                parameters.fileNameInZip = path
-                if (file.isDirectory) zip.addFolder(file, parameters) else zip.addFile(file, parameters)
+        // zip4j 的 ZipFile 是 Closeable：压缩过程中它会缓存文件句柄与中央目录，
+        // 不关就靠 GC 兜底，连续压多个包时句柄会攒着不放。
+        net.lingala.zip4j.ZipFile(target, password).use { zip ->
+            // 与无密码分支一致：写入统一用 UTF-8，读取侧仍按 zipCharsetOf 探测 GBK。
+            zip.charset = Charsets.UTF_8
+            val parameters = net.lingala.zip4j.model.ZipParameters().apply {
+                isEncryptFiles = true
+                encryptionMethod = net.lingala.zip4j.model.enums.EncryptionMethod.AES
+                aesKeyStrength = net.lingala.zip4j.model.enums.AesKeyStrength.KEY_STRENGTH_256
+                compressionMethod = net.lingala.zip4j.model.enums.CompressionMethod.DEFLATE
+            }
+            entries.forEach { entry ->
+                val collected = mutableListOf<Pair<File, String>>()
+                collectZipSources(File(entry.path), entry.name, abort, collected)
+                collected.forEach { (file, path) ->
+                    if (abort?.invoke() == true) throw TransferAbortedException()
+                    parameters.fileNameInZip = path
+                    if (file.isDirectory) zip.addFolder(file, parameters) else zip.addFile(file, parameters)
+                }
             }
         }
     }
@@ -573,7 +576,13 @@ class LocalRepository(private val context: Context) {
         val target = uniqueTarget(File(destDir), source.name)
         return runCatching {
             if (source.isDirectory) {
-                if (!copyDirectory(source, target, onProgress)) return false
+                if (!copyDirectory(source, target, onProgress)) {
+                    // 中途失败（磁盘满 / 权限 / 单个文件读失败）会留下半截副本。
+                    // target 是 uniqueTarget 新起的名字，删掉不会碰到用户已有数据；
+                    // 留着反而让人以为复制成功了。
+                    runCatching { target.deleteRecursively() }
+                    return false
+                }
             } else {
                 target.parentFile?.mkdirs()
                 source.copyTo(target, overwrite = false)
@@ -981,6 +990,10 @@ class LocalRepository(private val context: Context) {
         } catch (e: net.lingala.zip4j.exception.ZipException) {
             if (passwordLooksWrong(e)) throw ArchivePasswordRequired("密码错误，请重新输入")
             throw e
+        } finally {
+            // Closeable 但异常路径不关就会留着句柄；close 自身再失败也没法补救，
+            // 不能让它盖住上面真正的解压错误。
+            runCatching { zip.close() }
         }
         return root
     }
@@ -1179,13 +1192,14 @@ class LocalRepository(private val context: Context) {
                     } else {
                         // 加密包的名字在中央目录里不加密，但要按探测出的字符集读，
                         // 否则 GBK 中文名会变成替换字符，冲突一行也扫不出来。
-                        val zip = net.lingala.zip4j.ZipFile(src, password)
-                        zip.charset = zipCharsetOf(src)
-                        zip.fileHeaders.forEach { entry ->
-                            if (hits.size >= limit) return@forEach
-                            if (entry.isDirectory) return@forEach
-                            val target = safeExtractTarget(root, entry.fileName) ?: return@forEach
-                            if (target.exists()) hits += entry.fileName
+                        net.lingala.zip4j.ZipFile(src, password).use { zip ->
+                            zip.charset = zipCharsetOf(src)
+                            zip.fileHeaders.forEach { entry ->
+                                if (hits.size >= limit) return@forEach
+                                if (entry.isDirectory) return@forEach
+                                val target = safeExtractTarget(root, entry.fileName) ?: return@forEach
+                                if (target.exists()) hits += entry.fileName
+                            }
                         }
                     }
                 }
@@ -1247,7 +1261,8 @@ class LocalRepository(private val context: Context) {
         val file = File(sourcePath)
         when {
             file.name.endsWith(".zip", ignoreCase = true) ->
-                net.lingala.zip4j.ZipFile(file).isEncrypted()
+                // 探测本身也要关：ZipFile 构造时会读中央目录并保持文件打开。
+                net.lingala.zip4j.ZipFile(file).use { it.isEncrypted() }
             file.name.endsWith(".7z", ignoreCase = true) -> {
                 // 7z 的密码需求不在构造或读条目头时暴露：要试着读一个字节才会触发
                 // PasswordRequiredException / xz 解密失败。探测另开一个流，不影响正式解压。
@@ -1347,25 +1362,35 @@ class LocalRepository(private val context: Context) {
             onProgress: ((copied: Int, total: Int) -> Unit)? = null
         ): Boolean {
             if (!source.isDirectory) return false
-            val all = source.walkTopDown().toList()
-            val files = all.filter { it.isFile }
             if (!target.isDirectory && !target.mkdirs()) return false
-            all.filter { it.isDirectory && it != source }.forEach { dir ->
-                val out = File(target, dir.relativeTo(source).path)
-                if (!out.isDirectory) out.mkdirs()
+            // 第一遍：建目录骨架 + 数文件。只遍历、不落列表——原来用
+            // `walkTopDown().toList()` 把整棵树装进内存，十万个文件光 File 对象就十兆；
+            // 而且必须遍历完才开始复制，前几秒进度条一直停在 0，看着像没动。
+            var total = 0
+            for (entry in source.walkTopDown()) {
+                if (entry.isDirectory) {
+                    File(target, entry.relativeTo(source).path).mkdirs()
+                } else {
+                    total++
+                }
             }
-            if (files.isEmpty()) {
+            // 空目录也要算一次，别让调用方停在「0 项」。
+            if (total == 0) {
                 onProgress?.invoke(1, 1)
                 return true
             }
+            // 第二遍：逐文件复制并回报进度。walkTopDown 是前序遍历，父目录一定先于子项。
             var copied = 0
-            for (file in files) {
-                val out = File(target, file.relativeTo(source).path)
+            for (entry in source.walkTopDown()) {
+                if (!entry.isFile) continue
+                val out = File(target, entry.relativeTo(source).path)
                 out.parentFile?.mkdirs()
+                // 与 copyRecursively(overwrite = false) 一致：已存在同名文件判失败，
+                // 绝不覆盖用户已有文件。
                 if (out.exists()) return false
-                file.copyTo(out, overwrite = false)
+                entry.copyTo(out, overwrite = false)
                 copied++
-                onProgress?.invoke(copied, files.size)
+                onProgress?.invoke(copied, total)
             }
             return true
         }

@@ -10,16 +10,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
 import com.yaoahos.myfilebox.android.data.LocalRepository
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -89,7 +82,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
@@ -271,16 +263,8 @@ fun MyFileBoxApp(viewModel: AppViewModel) {
     MyFileBoxTheme(
         accent = state.prefs.theme.accent,
         dynamic = state.prefs.theme.dynamic,
-        iconFollowsTheme = state.prefs.theme.iconFollowsTheme,
         darkTheme = dark
     ) {
-        // 桌面启动图标要按「当前真正在用的主色」分档：动态取色时主色来自壁纸，
-        // 只有主题确定之后才拿得到。换壁纸 / 改主题色 / 开关变化都会触发；
-        // 前台只登记目标，退到后台才切换组件，多次改色会合并成最后一次。
-        val primary = MaterialTheme.colorScheme.primary
-        LaunchedEffect(primary, state.prefs.theme.iconFollowsTheme) {
-            viewModel.syncAppIcon(primary.toArgb())
-        }
         CompositionLocalProvider(LocalRemoteThumbLoader provides thumbLoader) {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
@@ -309,8 +293,8 @@ fun MyFileBoxApp(viewModel: AppViewModel) {
                 // 进出非首页页面用极短的淡入淡出，避免底部出现空白闪一下。
                 AnimatedVisibility(
                     visible = isHomePageKey(pageKey),
-                    enter = fadeIn(tween(120)),
-                    exit = fadeOut(tween(120)),
+                    enter = fadeIn(MotionTokens.Feedback),
+                    exit = fadeOut(MotionTokens.Feedback),
                     modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 ) {
                     FixedBottomBar(state, viewModel, state.tab)
@@ -1295,8 +1279,8 @@ private fun TaskBanner(label: String, onCancel: (() -> Unit)?, modifier: Modifie
     }
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(150)),
-        exit = fadeOut(tween(140)),
+        enter = fadeIn(MotionTokens.FadeIn),
+        exit = fadeOut(MotionTokens.FadeOut),
         modifier = modifier
     ) {
         val accent = MaterialTheme.colorScheme.tertiary
@@ -1365,8 +1349,8 @@ private fun NoticeBanner(text: String?, onDismiss: () -> Unit, modifier: Modifie
         // 纯淡入淡出：提示条带垂直位移（slideInVertically）时，出现/消失那一下
         // 会把下方内容往上拽一截，用户看到的就是「点开文件时界面往上跳一下」。
         // 顶部浮层只做透明度变化，位置始终固定，不再牵动视觉。
-        enter = fadeIn(tween(150)),
-        exit = fadeOut(tween(140)),
+        enter = fadeIn(MotionTokens.FadeIn),
+        exit = fadeOut(MotionTokens.FadeOut),
         modifier = modifier
     ) {
         val tone = noticeTone(shown)

@@ -93,14 +93,21 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
         debouncedQuery = search.query
     }
     val effectiveSearch = search.copy(query = debouncedQuery)
+    // key 必须与 searchResults 实际读取的字段一一对应：
+    //   localFiles / localFolders / shares / searchIndexSyno / searchIndexNet / connections。
+    // 之前这里挂的是 state.netFiles，而过滤用的是 searchIndexNet——索引异步加载完成时
+    // netFiles 并不变，于是「边输入边等索引」这种情况下列表一直不刷新，得再改一个字才出来。
+    // searchIndexSyno 之前完全没在 key 里，群晖索引同理。
     val results = remember(
         debouncedQuery,
         search.folder,
         search.ext,
         search.ctx,
         state.localFiles,
+        state.localFolders,
         state.shares,
-        state.netFiles,
+        state.searchIndexSyno,
+        state.searchIndexNet,
         state.connections
     ) {
         vm.searchResults(effectiveSearch)

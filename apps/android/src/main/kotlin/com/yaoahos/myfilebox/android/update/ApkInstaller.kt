@@ -3,7 +3,6 @@ package com.yaoahos.myfilebox.android.update
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import java.io.File
@@ -12,8 +11,9 @@ import java.io.File
 object ApkInstaller {
     private const val MIME = "application/vnd.android.package-archive"
 
+    // minSdk 26 = Android 8，「安装未知应用」权限就是这一版引入的，不必再判版本。
     fun canInstall(context: Context): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
+        context.packageManager.canRequestPackageInstalls()
 
     fun openInstallPermissionSettings(context: Context) {
         runCatching {

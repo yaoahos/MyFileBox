@@ -7,10 +7,11 @@ import android.os.Build
 import android.util.Log
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import com.yaoahos.myfilebox.core.IconTint
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.abs
+import kotlin.math.pow
+import kotlin.math.roundToInt
 
 private const val TAG = "MFB-THEME"
 
@@ -30,7 +31,7 @@ internal const val MIN_WALLPAPER_SDK = 31
 
 internal fun wallpaperColorSupported(): Boolean = Build.VERSION.SDK_INT >= MIN_WALLPAPER_SDK
 
-/** 只响应桌面壁纸（FLAG_SYSTEM）变化；单独换锁屏壁纸不该改主色和桌面图标。 */
+/** 只响应桌面壁纸（FLAG_SYSTEM）变化；单独换锁屏壁纸不该改主色。 */
 internal fun isSystemWallpaperChange(which: Int): Boolean =
     which and WallpaperManager.FLAG_SYSTEM != 0
 
@@ -38,10 +39,10 @@ internal fun isSystemWallpaperChange(which: Int): Boolean =
  * 壁纸色变化的应用内广播。
  *
  * 之前只在 Activity 回到前台时用 LifecycleResumeEffect 重读壁纸色：用户去系统
- * 设置换完壁纸直接回桌面，App 根本没 resume，主色和桌面启动图标都还是旧的；
- * 即便再进 App，桌面 alias 也要等下一次退到后台才切换。这里由 Application 注册
- * WallpaperManager.OnColorsChangedListener，回调一到就同时喂给主题层和桌面图标
- * 切换器，前后台都能立刻重算。
+ * 设置换完壁纸直接回桌面，App 根本没 resume，主色还是旧的；即便再进 App，
+ * 也要等下一次 resume 才重读。这里由 Application 注册
+ * WallpaperManager.OnColorsChangedListener，回调一到就把新种子推给主题层，
+ * 前后台都能立刻重算。
  */
 internal object WallpaperColorBus {
     private val _seed = MutableStateFlow<Color?>(null)
@@ -149,10 +150,80 @@ private const val MIN_SEED_SATURATION = 0.12f
  *
  * HSL 换算与对比度都用纯 Kotlin：androidx ColorUtils 的 HSLToColor 内部走
  * android.graphics.Color，在 JVM 单测里是恒返回 0 的桩方法，那样这条链路
- * （壁纸色 → 主色 → 桌面图标档位）就没法纳入回归。
+ * （壁纸色 → 主色）就没法纳入回归。
  */
 internal fun seedToPrimary(seed: Color, dark: Boolean): Color =
-    Color(IconTint.themeTone(seed.toArgb(), dark))
+    Color(toneForPrimary(seed.toArgb(), dark))
+
+/** 低于这个饱和度视为「近灰」：不强行着色，否则壁纸近灰时界面会发浑浊的蓝灰。 */
+private const val NEUTRAL_THRESHOLD = 0.20f
+
+/**
+ * 主色口径：色相不动（用户选紫还是能看出是紫），饱和度 ×0.92 夹到 0.22~0.68，
+ * 明度从 0.42（深色模式 0.70）起按 0.025 逐步调整，直到与白底（深色模式下是
+ * 深底）达到 4.5:1。中性色保留原有低饱和度，只做明度收敛。
+ *
+ * 这是全局唯一的「主题色 → 实际主色」换算，配色方案与动态取色都走这里；
+ * 桌面图标不再跟随主题色之后，它只服务于界面主色。
+ *
+ * HSL 与对比度都用纯 Kotlin：androidx ColorUtils 内部走 android.graphics.Color，
+ * 在 JVM 单测里是恒返回 0 的桩，那样这条链路就没法纳入回归。
+ */
+internal fun toneForPrimary(argb: Int, dark: Boolean = false): Int {
+    val (hue, saturation, _) = hslOf(argb)
+    val sat = if (saturation < NEUTRAL_THRESHOLD) {
+        saturation
+    } else {
+        (saturation * 0.92f).coerceIn(0.22f, 0.68f)
+    }
+    var lightness = if (dark) 0.70f else 0.42f
+    val step = if (dark) 0.025f else -0.025f
+    val backdrop = if (dark) 0xFF0B1220.toInt() else 0xFFFFFFFF.toInt()
+    var candidate = hslToRgb(hue, sat, lightness)
+    repeat(24) {
+        if (contrastRatio(backdrop, candidate) >= 4.5) return candidate
+        lightness = (lightness + step).coerceIn(0.06f, 0.96f)
+        candidate = hslToRgb(hue, sat, lightness)
+    }
+    return candidate
+}
+
+/** 两色的 WCAG 对比度（1:1 ~ 21:1）。公开供单测复用。 */
+internal fun contrastRatio(a: Int, b: Int): Double {
+    val la = relativeLuminance(a)
+    val lb = relativeLuminance(b)
+    return (maxOf(la, lb) + 0.05) / (minOf(la, lb) + 0.05)
+}
+
+private fun hslToRgb(hue: Float, saturation: Float, lightness: Float): Int {
+    val chroma = (1f - abs(2f * lightness - 1f)) * saturation
+    val sector = (((hue % 360f) + 360f) % 360f) / 60f
+    val x = chroma * (1f - abs(sector % 2f - 1f))
+    val (r1, g1, b1) = when (sector.toInt()) {
+        0 -> Triple(chroma, x, 0f)
+        1 -> Triple(x, chroma, 0f)
+        2 -> Triple(0f, chroma, x)
+        3 -> Triple(0f, x, chroma)
+        4 -> Triple(x, 0f, chroma)
+        else -> Triple(chroma, 0f, x)
+    }
+    val m = lightness - chroma / 2f
+    val r = ((r1 + m) * 255f).roundToInt().coerceIn(0, 255)
+    val g = ((g1 + m) * 255f).roundToInt().coerceIn(0, 255)
+    val b = ((b1 + m) * 255f).roundToInt().coerceIn(0, 255)
+    return 0xFF000000.toInt() or (r shl 16) or (g shl 8) or b
+}
+
+/** sRGB 相对亮度，用于对比度求解。 */
+private fun relativeLuminance(argb: Int): Double {
+    fun linear(channel: Int): Double {
+        val c = channel / 255.0
+        return if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
+    }
+    return 0.2126 * linear(argb shr 16 and 0xFF) +
+        0.7152 * linear(argb shr 8 and 0xFF) +
+        0.0722 * linear(argb and 0xFF)
+}
 
 private fun hslOf(argb: Int): Triple<Float, Float, Float> {
     val r = (argb shr 16 and 0xFF) / 255f

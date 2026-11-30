@@ -29,7 +29,6 @@ import com.yaoahos.myfilebox.android.data.PREFS_NAME
 import com.yaoahos.myfilebox.android.data.SyncInterval
 import com.yaoahos.myfilebox.android.data.SyncSettings
 import com.yaoahos.myfilebox.android.data.DsmRepository
-import com.yaoahos.myfilebox.android.data.AppIconSwitcher
 import com.yaoahos.myfilebox.android.data.nameMatchesFilter
 import com.yaoahos.myfilebox.android.data.itemMatchesFilter
 import com.yaoahos.myfilebox.android.data.filterVisible
@@ -294,27 +293,6 @@ internal fun AppViewModel.setDynamicColor(on: Boolean) {
     }
 
 
-    /**
-     * 应用图标是否跟随主题色。关闭时用原始蓝色图标，开启后应用内图标按主色
-     * 实时染色、桌面启动图标切到对应色相档；桌面组件的切换由 AppRoot 的
-     * syncAppIcon 在拿到本次主色后统一执行，避免这里拿到的是旧的 accent。
-     */
-internal fun AppViewModel.setIconFollowsTheme(on: Boolean) {
-        if (state.prefs.theme.iconFollowsTheme == on) return
-        state = state.copy(prefs = state.prefs.copy(theme = state.prefs.theme.copy(iconFollowsTheme = on)))
-        persist()
-    }
-
-
-    /**
-     * 把桌面启动图标的目标档位同步到「当前真正在用的主色」——动态取色时主色
-     * 来自壁纸，不是 prefs.accent，因此只能由主题确定后的 Compose 层回调进来。
-     * 这里只登记目标，真正切换组件由 MainActivity.onStop 在退到后台时执行，
-     * 避免禁用当前正在运行的启动组件把设置页直接踢回桌面。
-     */
-internal fun AppViewModel.syncAppIcon(primary: Int) {
-        AppIconSwitcher.request(getApplication(), state.prefs.theme.iconFollowsTheme, primary)
-    }
 
 
     // ---------------------------------------------------------------- login / session
@@ -423,9 +401,26 @@ internal fun AppViewModel.savedLogin(): Triple<String, String, String> = Triple(
 
     /** 返回是否安全保存成功。加密失败时绝不回退明文，也不留下空的密码项。 */
 internal fun AppViewModel.saveLogin(server: String, account: String, password: String): Boolean {
+        // 用户主动留空密码 = 不再保存密码。这是正常操作，不是加密失败：
+        // 服务器与账号照常更新，只摘掉密码项，返回值按成功处理。
+        if (password.isEmpty()) {
+            prefsStore.edit()
+                .putString("login_server", server)
+                .putString("login_account", account)
+                .remove("login_password")
+                .apply()
+            return true
+        }
         val encrypted = SecretVault.encrypt(password)
         if (encrypted.isBlank()) {
-            clearSavedLogin()
+            // 加密失败时**保留**原有凭据。以前这里会 clearSavedLogin()，
+            // 于是一次 Keystore 抽风就把用户之前存好的密码也删了：调用方提示
+            // 「未保存密码」，用户以为旧密码还在，实际自动登录已经失效。
+            // 只改服务器与账号，密码项原样不动。
+            prefsStore.edit()
+                .putString("login_server", server)
+                .putString("login_account", account)
+                .apply()
             return false
         }
         prefsStore.edit()
@@ -812,6 +807,9 @@ internal fun AppViewModel.saveConnection(id: String?, name: String, protocol: St
             secure = effectiveSecure
         )
         val next = if (id == null) state.connections + connection else state.connections.map { if (it.id == id) connection else it }
+        // 用户主动新建/编辑即视为放弃读不出来的旧数据，解除写入锁，否则这次保存
+        // 会被 loadConnections 设下的锁挡掉，界面上看着成功、重启就没了。
+        connectionsLocked = false
         state = state.copy(connections = next, message = if (id == null) "已添加「$displayName」" else "连接已更新")
         persist()
         testConnection(connection)

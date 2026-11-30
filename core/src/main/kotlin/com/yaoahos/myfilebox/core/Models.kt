@@ -59,13 +59,7 @@ data class ThemePrefs(
      * 关闭时用 [accent] 自己算深浅色方案；开启时 [accent] 仍然保留，
      * 用户随时可以切回自选色，不用重新挑一遍。
      */
-    val dynamic: Boolean = false,
-    /**
-     * 应用图标是否跟随主题色。false = 原始蓝色图标（应用内与桌面启动图标都用原图），
-     * true = 图标底色由 [accent] / 动态取色的主色派生。桌面启动图标是静态资源，
-     * 只能按色相档切换，见 android 模块的 AppIconSwitcher。
-     */
-    val iconFollowsTheme: Boolean = false
+    val dynamic: Boolean = false
 )
 
 /** 群晖官方共享链接（SYNO.FileStation.Sharing list/create 的结果）。 */

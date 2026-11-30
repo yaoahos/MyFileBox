@@ -1,10 +1,74 @@
 <?xml version="1.0" encoding="utf-8"?>
 <lint>
     <!--
-        这张整图已无代码引用，但用户明确要求保留原版渐变立体图标作为资产。
-        可见图标走的是 ic_launcher_bg + ic_launcher_folder_fg，勿据此删除本图。
+        图标资源全部由 icon_export/ 下的原始素材生成（见 tools/make_icon_from_export.py）：
+        ic_launcher_bg / ic_launcher_fg / ic_launcher_mono 由 mipmap-anydpi 引用，
+        ic_app_brand 由 AppBrandIcon 引用；mipmap-* 下的位图是给工具与旧桌面用的兜底，
+        minSdk 26 的实际显示走 anydpi，因此会被判成未引用，这里显式忽略。
     -->
     <issue id="UnusedResources">
-        <ignore path="src/main/res/drawable-nodpi/ic_app_icon.png" />
+        <ignore path="src/main/res/mipmap-hdpi/ic_launcher.webp" />
+        <ignore path="src/main/res/mipmap-hdpi/ic_launcher_round.webp" />
+        <ignore path="src/main/res/mipmap-mdpi/ic_launcher.webp" />
+        <ignore path="src/main/res/mipmap-mdpi/ic_launcher_round.webp" />
+        <ignore path="src/main/res/mipmap-xhdpi/ic_launcher.webp" />
+        <ignore path="src/main/res/mipmap-xhdpi/ic_launcher_round.webp" />
+        <ignore path="src/main/res/mipmap-xxhdpi/ic_launcher.webp" />
+        <ignore path="src/main/res/mipmap-xxhdpi/ic_launcher_round.webp" />
+        <ignore path="src/main/res/mipmap-xxxhdpi/ic_launcher.webp" />
+        <ignore path="src/main/res/mipmap-xxxhdpi/ic_launcher_round.webp" />
     </issue>
+
+    <!--
+        依赖版本提示：属于「有新版本」而不是「有问题」。
+        本项目按发布节奏手工升级依赖，一次只动一组，升完必须真机回归。
+        compose-bom / lifecycle 这类跨两个大版本的升级会连带 API 与行为变化，
+        跟着 lint 盲升等于把回归风险塞进一个正在用的版本。要升时单独开一轮。
+    -->
+    <issue id="GradleDependency" severity="ignore" />
+
+    <!--
+        targetSdk 仍是 35。升到 36 会引入 Android 16 的强制 edge-to-edge、
+        预测式返回等行为变更，需要单独一轮适配与真机验证，不在日常修复里顺手改。
+    -->
+    <issue id="OldTargetApi" severity="ignore" />
+
+    <!--
+        lint 提示 Google Play 对 MANAGE_EXTERNAL_STORAGE 有政策限制。
+        本应用不走 Play 分发，全盘访问是文件管理器的核心能力，属于产品定位。
+    -->
+    <issue id="ScopedStorage" severity="ignore" />
+
+    <!--
+        lint 建议声明 READ_MEDIA_VISUAL_USER_SELECTED 以支持 Android 14 的
+        「仅选择部分照片」。本应用持有 MANAGE_EXTERNAL_STORAGE，媒体库读取
+        不依赖这些精细权限，缺这条声明不影响任何功能。
+    -->
+    <issue id="SelectedPhotoAccess" severity="ignore" />
+
+    <!--
+        PrivateApi：读 android.os.SystemProperties 只为拿设备型号等只读信息，
+        被隐藏 API 限制拦下时退回 `getprop` 命令，两条路都失败只会返回 null。
+    -->
+    <issue id="PrivateApi" severity="ignore" />
+
+    <!--
+        下面三条都来自「允许自签名证书」这个产品能力，是用户可显式关闭的选项，
+        不是漏掉的加固项：
+          · DsmRepository / StreamProxy 各有一个自定义 TrustManager，用于连接用户自建的 NAS；
+          · commons-net（FTP over TLS）内部的 TrustManager 命中 TrustAll 检查，
+            同样只在用户开启「允许自签名证书」时才会被装上；
+          · network_security_config 的 cleartext 许可，用于局域网 HTTP WebDAV。
+    -->
+    <issue id="CustomX509TrustManager" severity="ignore" />
+    <issue id="TrustAllX509TrustManager" severity="ignore" />
+    <issue id="InsecureBaseConfiguration" severity="ignore" />
+
+    <!--
+        IconXmlAndPng：ic_launcher / ic_launcher_round 同时存在 anydpi 的 xml 与各密度位图。
+        这是刻意保留的两套：Android 8+ 走 anydpi 的自适应图标（前景/背景分层，桌面可按
+        形状裁切、支持单色主题图标），位图档给第三方工具、旧桌面与安装器兜底。
+        动态取色时位图不会跟着变，但那是兜底路径，正常设备永远走 xml。
+    -->
+    <issue id="IconXmlAndPng" severity="ignore" />
 </lint>

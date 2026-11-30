@@ -11,7 +11,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
-import com.yaoahos.myfilebox.android.data.AppIconSwitcher
 import com.yaoahos.myfilebox.android.ui.AppViewModel
 import com.yaoahos.myfilebox.android.ui.MyFileBoxApp
 import com.yaoahos.myfilebox.android.ui.installUpdateApk
@@ -46,13 +45,6 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         consumeTransferIntent(intent)
         consumeUpdateInstallIntent(intent)
-    }
-
-    override fun onStop() {
-        super.onStop()
-        // 桌面启动图标换 alias 会重建当前 task，前台做会把界面踢回桌面。
-        // 等 App 真正退到后台再切换，用户按 Home 时刚好看到新图标。
-        AppIconSwitcher.flush(this)
     }
 
     private fun consumeTransferIntent(intent: Intent?) {

@@ -29,7 +29,6 @@ import com.yaoahos.myfilebox.android.data.PREFS_NAME
 import com.yaoahos.myfilebox.android.data.SyncInterval
 import com.yaoahos.myfilebox.android.data.SyncSettings
 import com.yaoahos.myfilebox.android.data.DsmRepository
-import com.yaoahos.myfilebox.android.data.AppIconSwitcher
 import com.yaoahos.myfilebox.android.data.nameMatchesFilter
 import com.yaoahos.myfilebox.android.data.itemMatchesFilter
 import com.yaoahos.myfilebox.android.data.filterVisible
@@ -92,7 +91,6 @@ internal fun AppViewModel.loadPrefs(): AppPrefs {
             .getOrDefault(ThemeMode.SYSTEM)
         val accent = prefsStore.getLong("theme_accent", base.theme.accent)
         val dynamic = prefsStore.getBoolean("theme_dynamic", base.theme.dynamic)
-        val iconFollowsTheme = prefsStore.getBoolean("theme_icon_follows", false)
         val order = prefsStore.getString("tab_order", null)
             ?.split(",")
             ?.mapNotNull { runCatching { TabKey.valueOf(it) }.getOrNull() }
@@ -132,7 +130,7 @@ internal fun AppViewModel.loadPrefs(): AppPrefs {
             tabOrder = order,
             downloadFolder = prefsStore.getString("download_folder", "") ?: "",
             downloadConcurrency = prefsStore.getInt("download_concurrency", 3).coerceIn(1, 6),
-            theme = ThemePrefs(mode, accent, dynamic, iconFollowsTheme),
+            theme = ThemePrefs(mode, accent, dynamic),
             moduleOrder = modules,
             hiddenModules = hidden,
             sectionViews = base.sectionViews + views,
@@ -183,8 +181,14 @@ internal fun AppViewModel.loadSession(): Session? {
 
 
 internal fun AppViewModel.loadConnections(): List<NetworkConnection> {
-        val raw = SecretVault.decrypt(prefsStore.getString("connections", "[]") ?: "[]")
-        return runCatching {
+        val stored = prefsStore.getString("connections", "[]") ?: "[]"
+        // 必须区分「空」与「解不开」：密钥失效时解密返回空串，直接当空列表解析会
+        // 得到空结果，随后任何一次 persist 都会把空列表写回，用户全部网络位置就没了。
+        val raw = SecretVault.decryptOrNull(stored) ?: run {
+            connectionsLocked = true
+            return emptyList()
+        }
+        val parsed = runCatching {
             val arr = JSONArray(raw)
             (0 until arr.length()).mapNotNull { i ->
                 val o = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -203,6 +207,11 @@ internal fun AppViewModel.loadConnections(): List<NetworkConnection> {
                 )
             }
         }.getOrDefault(emptyList())
+        // 这一次读成功说明密文与当前密钥是匹配的：解除写入锁。
+        // 「从备份恢复配置」走的就是这条路径（applyRestoredPrefs 会重跑一次本函数），
+        // 不解除的话恢复出来的连接在下次重启前都写不进偏好。
+        connectionsLocked = false
+        return parsed
     }
 
 
@@ -294,6 +303,29 @@ internal fun AppViewModel.loadTransfers(): List<TransferTask> {
 private const val TRANSFER_PERSIST_MIN_INTERVAL_MS = 800L
 private var lastTransferPersistAt = 0L
 
+/**
+ * 落盘串行化。
+ *
+ * 快照在主线程取、写盘在 IO 线程，两个 IO 任务之间没有顺序保证：任务刚完成时
+ * 先取的「SUCCESS」快照可能被后取的、更早的「RUNNING」快照盖掉，重启后那条记录
+ * 就变成「已暂停」，用户以为没传完。这里给每次落盘编号，只允许序号更大的写入，
+ * 过期的快照直接丢弃。序号在主线程自增，因此天然有序。
+ */
+private val transferPersistLock = Any()
+private var transferPersistSeq = 0L
+private var transferPersistApplied = 0L
+
+private fun AppViewModel.enqueueTransferPersist(snapshot: List<TransferTask>) {
+    val seq = ++transferPersistSeq
+    viewModelScope.launch(Dispatchers.IO) {
+        synchronized(transferPersistLock) {
+            if (seq < transferPersistApplied) return@launch
+            transferPersistApplied = seq
+            persistTransferSnapshot(snapshot)
+        }
+    }
+}
+
 internal fun AppViewModel.persistTransfersThrottled() {
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - lastTransferPersistAt < TRANSFER_PERSIST_MIN_INTERVAL_MS) return
@@ -301,8 +333,7 @@ internal fun AppViewModel.persistTransfersThrottled() {
         // 快照在主线程取（读 Compose State 安全），序列化 + SharedPreferences 写盘
         // 挪到 IO：一个上千文件的文件夹任务，整份记录 JSON 可达 MB 级，
         // 之前每次节流落盘都卡主线程，列表滑动会掉帧。
-        val snapshot = transfers.filterNot { it.quiet }.take(30)
-        viewModelScope.launch(Dispatchers.IO) { persistTransferSnapshot(snapshot) }
+        enqueueTransferPersist(transfers.filterNot { it.quiet }.take(30))
     }
 
 
@@ -314,8 +345,8 @@ internal fun AppViewModel.persistTransfersThrottled() {
  * 按住几十到几百毫秒——暂停、清空历史、删除记录这些操作都会走到这里。
  */
 internal fun AppViewModel.persistTransfers() {
-        val snapshot = transfers.filterNot { it.quiet }.take(30)
-        viewModelScope.launch(Dispatchers.IO) { persistTransferSnapshot(snapshot) }
+        // 与节流入口共用同一条串行队列：终态记录不能被稍晚到的进度快照覆盖回去。
+        enqueueTransferPersist(transfers.filterNot { it.quiet }.take(30))
     }
 
 
@@ -401,12 +432,58 @@ internal fun AppViewModel.saveCounts(counts: Map<FileKind, Int>) {
     }
 
 
-internal fun AppViewModel.persist() {        val prefs = state.prefs
+/**
+ * 保存偏好。
+ *
+ * 主线程只做「取快照」：读 Compose State 必须在主线程，`connectionsJson()` 是纯内存
+ * JSON 构建，几十条连接也就微秒级。真正的开销在后面的 `SecretVault.encrypt()`
+ * ——那是 Keystore IPC，每次几十毫秒。改主题、拖下载并发数这类操作原来都要在主线程
+ * 付这一笔，滑一下滑块就掉一帧。
+ *
+ * 快照之后的部分全部交给 IO，并用序号串行化：两次快速保存不会出现「旧快照后写、
+ * 把新设置盖回去」。
+ */
+internal fun AppViewModel.persist() {
+    val prefsSnapshot = state.prefs
+    val sessionSnapshot = state.session
+    val remember = rememberSession
+    val connectionsPlain = connectionsJson()
+    val locked = connectionsLocked
+    enqueuePrefsPersist {
+        writePrefsSnapshot(prefsSnapshot, sessionSnapshot, remember, connectionsPlain, locked)
+    }
+}
+
+
+private val prefsPersistLock = Any()
+private var prefsPersistSeq = 0L
+private var prefsPersistApplied = 0L
+
+private fun AppViewModel.enqueuePrefsPersist(block: () -> Unit) {
+    val seq = ++prefsPersistSeq
+    viewModelScope.launch(Dispatchers.IO) {
+        synchronized(prefsPersistLock) {
+            // 已经有更晚取的快照落过盘，这份是过期的。
+            if (seq < prefsPersistApplied) return@launch
+            prefsPersistApplied = seq
+            block()
+        }
+    }
+}
+
+
+/** 把一份偏好快照写进 SharedPreferences。只在 IO 线程调用，不要在别处直接调。 */
+private fun AppViewModel.writePrefsSnapshot(
+    prefs: AppPrefs,
+    session: Session?,
+    rememberSession: Boolean,
+    connectionsPlain: String,
+    connectionsLocked: Boolean
+) {
         val editor = prefsStore.edit()
             .putString("theme_mode", prefs.theme.mode.name)
             .putLong("theme_accent", prefs.theme.accent)
             .putBoolean("theme_dynamic", prefs.theme.dynamic)
-            .putBoolean("theme_icon_follows", prefs.theme.iconFollowsTheme)
             .putString("tab_order", prefs.tabOrder.joinToString(",") { it.name })
             .putBoolean("show_local", prefs.showLocal)
             .putBoolean("show_syno", prefs.showSyno)
@@ -441,9 +518,11 @@ internal fun AppViewModel.persist() {        val prefs = state.prefs
             }.toString())
         // If encryption fails we keep the previous stored value instead of
         // writing plaintext or wiping the user's saved connections.
-        val encryptedConnections = SecretVault.encrypt(connectionsJson())
-        if (encryptedConnections.isNotBlank()) editor.putString("connections", encryptedConnections)
-        val session = state.session
+        // connectionsLocked 同理：本次启动根本没读出旧连接，写回去等于把用户数据删掉。
+        val encryptedConnections = SecretVault.encrypt(connectionsPlain)
+        if (encryptedConnections.isNotBlank() && !connectionsLocked) {
+            editor.putString("connections", encryptedConnections)
+        }
         if (rememberSession && session != null) {
             val encAccount = SecretVault.encrypt(session.account)
             val encSid = SecretVault.encrypt(session.sid)

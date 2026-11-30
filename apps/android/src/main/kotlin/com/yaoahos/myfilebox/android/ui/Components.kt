@@ -1,8 +1,6 @@
 package com.yaoahos.myfilebox.android.ui
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -381,7 +379,7 @@ fun FloatingTabBar(
                 val foreground by animateColorAsState(
                     targetValue = if (selected) selectedAccent
                     else colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                    animationSpec = tween(180, easing = FastOutSlowInEasing),
+                    animationSpec = MotionTokens.ColorShift,
                     label = "tab-fg"
                 )
                 Box(

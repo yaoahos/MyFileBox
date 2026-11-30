@@ -53,12 +53,22 @@ class TransferService : Service() {
             totalBytes = total,
             status = TransferStatus.RUNNING
         )
-        ServiceCompat.startForeground(
-            this,
-            TransferNotifications.FOREGROUND_ID,
-            TransferNotifications.build(this, placeholder),
-            if (android.os.Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
-        )
+        // startForeground 在 Android 12+ 仍可能抛 SecurityException（个别 ROM 对
+        // 全盘访问应用收紧 dataSync 类型）或 ForegroundServiceStartNotAllowedException。
+        // 这个回调里抛异常等于直接崩在服务里，用户只看到「传输开始时闪退」；
+        // 失败就撤掉服务，传输本身由 ViewModel 的协程继续跑，进度通知照发。
+        val started = runCatching {
+            ServiceCompat.startForeground(
+                this,
+                TransferNotifications.FOREGROUND_ID,
+                TransferNotifications.build(this, placeholder),
+                if (android.os.Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
+            )
+        }.isSuccess
+        if (!started) {
+            android.util.Log.w("MFB-TRANSFER", "startForeground denied, service stopped")
+            stopSelf()
+        }
         return START_NOT_STICKY
     }
 }
