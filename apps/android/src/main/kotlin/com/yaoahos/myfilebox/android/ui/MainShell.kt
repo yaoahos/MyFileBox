@@ -588,9 +588,12 @@ internal fun FilterEmptyHint(vm: AppViewModel) {
                 " · 筛后缀时文件夹也会隐藏",
             fontSize = 12.sp, color = MutedText, modifier = Modifier.padding(top = 4.dp)
         )
-        TextButton(onClick = vm::clearNameFilter, modifier = Modifier.padding(top = 2.dp)) {
-            Text("清除筛选", fontSize = 12.sp)
-        }
+        // 清除入口只留上方的筛选条：这里再放一个按钮，同一屏就有两个「清除」。
+        // 三个用到本组件的页面里，筛选条都是列表的第一个 item，与这块提示同屏可见。
+        Text(
+            "点上方筛选条的「清除」即可恢复",
+            fontSize = 12.sp, color = MutedText, modifier = Modifier.padding(top = 6.dp)
+        )
     }
 }
 

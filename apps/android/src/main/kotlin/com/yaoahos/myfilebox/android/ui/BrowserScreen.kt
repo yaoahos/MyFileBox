@@ -380,7 +380,9 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                     Text(sortLabel(state.prefs.sortKey, state.prefs.sortDir), fontSize = 12.sp, color = MutedText)
                 }
             }
-            if (filtering) ActiveFilterBar(vm)
+            // 筛选到 0 项时不再显示这条：页面中央的空状态已经写明筛选条件并给了
+            // 「清除筛选」，顶部再来一条带「清除」的就成了两个一模一样的入口。
+            if (filtering && shownItems.isNotEmpty()) ActiveFilterBar(vm)
             // 手机完全没网时，页内提示条与空态都换成真正的原因：
             // 「请检查网络」在没网时是句废话——网络本身没问题，是根本没连上；
             // 用户照着它去怀疑地址、端口、服务器，全都白费。
@@ -393,7 +395,12 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
             // - 网络文件：连不上就是连不上 → 「连接超时，请检查网络」，不谈网络切换。
             // 设备状态（飞行模式 / 没网）已经由页头常驻行说清时不再挂这条：
             // 两行同一句话，看着像重复报错；这种状态下点重试也必然还是失败。
-            if (state.connectHint && deviceNotice == null && !selecting && browser.ctx != FileContext.LOCAL) {
+            // 列表为空时不再挂这条：页面中央的空状态已经在说同一句话、也给同一个
+            // 「刷新」，两条同时出现就成了上下各一个刷新按钮（群晖共享页进不去时最明显）。
+            // 只有列表里还留着旧数据时，才需要这条盖在顶上补一个入口。
+            if (state.connectHint && deviceNotice == null && !selecting &&
+                browser.ctx != FileContext.LOCAL && shownItems.isNotEmpty()
+            ) {
                 val net = browser.ctx == FileContext.NET
                 Row(
                     Modifier
