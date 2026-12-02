@@ -69,6 +69,7 @@ import com.yaoahos.myfilebox.core.displayParent
 import com.yaoahos.myfilebox.core.FileKinds
 import com.yaoahos.myfilebox.core.RecycleItem
 import kotlinx.coroutines.delay
+import com.yaoahos.myfilebox.core.compareNatural
 
 /**
  * 回收站（清单 6）：本地 / 群晖统一风格。
@@ -101,7 +102,7 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
     }
     val sortedItems = remember(visibleItems, sortKey, sortDir) {
         val sorted = when (sortKey) {
-            "name" -> visibleItems.sortedBy { it.name.lowercase() }
+            "name" -> visibleItems.sortedWith(Comparator { a, b -> compareNatural(a.name, b.name) })
             "size" -> visibleItems.sortedBy { it.sizeBytes }
             else -> visibleItems.sortedBy { it.deletedAt }
         }

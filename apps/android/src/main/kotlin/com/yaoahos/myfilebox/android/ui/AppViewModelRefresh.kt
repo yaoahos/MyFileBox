@@ -240,6 +240,43 @@ internal fun AppViewModel.refreshSynoTab() {
     }
 
 
+    /**
+     * 冷启动进入群晖首页时的自动预热。
+     *
+     * 必须走 [pullSynoSummary] 而不是 [refreshSyno]：前者会先 `repairChannelIfNeeded()`，
+     * 后者直接拿恢复出来的 endpoint 发请求。冷启动时 QuickConnect 中继地址往往还没解析好，
+     * 于是第一条请求必然失败，用户看到的就是「群晖文件空着，得自己下拉一次才出来」。
+     *
+     * sid 为空时不动：那种情况由 restoreConnectionsOnLaunch 的静默登录负责，这里再来一次
+     * 只会并发两份登录，在 QuickConnect 上反而更慢。
+     */
+internal fun AppViewModel.bootstrapSyno() {
+        if (synoBootstrapStarted) return
+        val session = state.session ?: return
+        if (session.sid.isBlank()) return
+        synoBootstrapStarted = true
+        viewModelScope.launch {
+            // 用独立的 synoLoading，不碰全局 loading：后者会被本地扫描提前复位，
+            // 群晖首屏就会在数据回来前变回空白。
+            state = state.copy(synoLoading = true)
+            try {
+                pullSynoSummary()
+                // 预热失败：pullSynoSummary 只把原因挂到界面上，不会自己重连。
+                // 冷启动最常见的失败就是中继地址过期，这里补一次自愈（重解析通道 + 换 SID），
+                // 修好后它会把共享列表重新拉一遍。等它跑完再收 loading，避免中间闪一下
+                // 「群晖上没有共享文件夹」。
+                if (state.shares.isEmpty() && state.connectHint) {
+                    requestSynoRecovery("群晖首页预热失败")
+                    recoveryJob?.join()
+                }
+            } finally {
+                state = state.copy(synoLoading = false)
+                synoBootstrapStarted = false
+            }
+        }
+    }
+
+
     /** 网络文件首页下拉：只探活已有连接，并行探测，最慢一个连接决定转圈时长。 */
 internal fun AppViewModel.refreshNetTab() {
         if (state.connections.isEmpty()) {

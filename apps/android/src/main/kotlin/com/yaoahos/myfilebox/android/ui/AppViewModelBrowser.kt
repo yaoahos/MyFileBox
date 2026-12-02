@@ -5,6 +5,7 @@ import com.yaoahos.myfilebox.core.MODULE_LABEL_NET
 import com.yaoahos.myfilebox.core.MODULE_LABEL_SYNO
 import com.yaoahos.myfilebox.core.STORAGE_ROOT_LABEL
 import com.yaoahos.myfilebox.core.ancestorLevels
+import com.yaoahos.myfilebox.core.compareNatural
 import com.yaoahos.myfilebox.core.displayLeaf
 import android.app.Application
 import android.content.ClipData
@@ -1855,23 +1856,21 @@ internal fun AppViewModel.currentSortTab(): String = when (state.browser?.ctx) {
 /**
  * 目录排序。
  *
- * 这里刻意不用 `compareBy { it.name.lowercase() }`：那是在**比较器里**做 lowercase，
- * 一次排序要跑 O(n log n) 次比较，等于几万次字符串分配。1752 张图片的分类页在
- * 主线程上算一次要 30～40ms，正是「点进图片分类，画面先顿一下再滑进来」的来源。
- * 现在先把 key 算成与 items 等长的数组（O(n) 次分配），比较只比数组下标。
+ * 名称一律走 [compareNatural]：纯字典序会把 "10" 排在 "2" 前面，截图/编号一多就乱。
+ * 自然比较在内部逐字符扫描，不产生临时字符串，也就不需要像以前那样预先把名字
+ * lowercase 成数组——1752 张图片的分类页这点开销可以忽略。
  *
  * 文件夹恒在文件前面，`dir` 只翻转同一类内部的值顺序（保持原有口径）。
  */
 internal fun AppViewModel.sortFiles(items: List<FileEntry>, key: String = sortKeyFor(currentSortTab()), dir: String = sortDirFor(currentSortTab())): List<FileEntry> {
         if (items.size < 2) return items
         val asc = dir == "asc"
-        val names = if (key == "name") items.map { it.name.lowercase() } else null
         val order = items.indices.sortedWith { a, b ->
             val folderA = items[a].isFolder
             val folderB = items[b].isFolder
             if (folderA != folderB) return@sortedWith if (folderA) -1 else 1
             val cmp = when (key) {
-                "name" -> names!![a].compareTo(names[b])
+                "name" -> compareNatural(items[a].name, items[b].name)
                 "size" -> items[a].sizeBytes.compareTo(items[b].sizeBytes)
                 else -> items[a].modified.compareTo(items[b].modified)
             }
@@ -1884,17 +1883,15 @@ internal fun AppViewModel.sortFiles(items: List<FileEntry>, key: String = sortKe
     /**
      * 首页文件夹卡按当前 Tab 的排序偏好排。
      *
-     * 与 [sortFiles] 同一套做法：名称排序先算一遍小写数组，比较时不再逐次 `lowercase()`。
-     * 根目录有几百个文件夹时，这一处也是主线程上实打实的开销。
+     * 与 [sortFiles] 同一套口径：名称走自然排序，"第2章" 不会排到 "第10章" 后面。
      */
 internal fun AppViewModel.sortedFolders(items: List<FolderCard>, tabKey: String = currentSortTab()): List<FolderCard> {
         if (items.size < 2) return items
         val key = sortKeyFor(tabKey)
         val asc = sortDirFor(tabKey) == "asc"
-        val names = if (key == "name") items.map { it.name.lowercase() } else null
         val order = items.indices.sortedWith { a, b ->
             val cmp = when (key) {
-                "name" -> names!![a].compareTo(names[b])
+                "name" -> compareNatural(items[a].name, items[b].name)
                 "size" -> items[a].count.compareTo(items[b].count)
                 else -> items[a].date.compareTo(items[b].date)
             }
@@ -1907,9 +1904,9 @@ internal fun AppViewModel.sortedFolders(items: List<FolderCard>, tabKey: String 
     /** 网络连接卡按名称排序（大小 / 时间无意义时退化为名称）。 */
 internal fun AppViewModel.sortedConnections(items: List<NetworkConnection>, tabKey: String = "net"): List<NetworkConnection> {
         val comparator: Comparator<NetworkConnection> = when (sortKeyFor(tabKey)) {
-            "size" -> compareBy { it.host.lowercase() }
-            "time" -> compareBy { it.protocol }
-            else -> compareBy { it.name.lowercase() }
+            "size" -> Comparator { x, y -> compareNatural(x.host, y.host) }
+            "time" -> Comparator { x, y -> compareNatural(x.protocol, y.protocol) }
+            else -> Comparator { x, y -> compareNatural(x.name, y.name) }
         }
         return if (sortDirFor(tabKey) == "asc") items.sortedWith(comparator) else items.sortedWith(comparator.reversed())
     }

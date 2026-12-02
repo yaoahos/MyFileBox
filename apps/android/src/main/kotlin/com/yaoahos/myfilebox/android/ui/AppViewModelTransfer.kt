@@ -87,6 +87,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import com.yaoahos.myfilebox.core.compareNatural
 
 
 /**
@@ -2541,7 +2542,7 @@ internal suspend fun AppViewModel.childDirectories(dest: Destination): List<Dest
             DestType.LOCAL -> runCatching {
                 File(dest.path).listFiles().orEmpty()
                     .filter { it.isDirectory && !it.name.startsWith('.') && it.canRead() }
-                    .sortedBy { it.name.lowercase() }
+                    .sortedWith(Comparator { a, b -> compareNatural(a.name, b.name) })
                     .map { child ->
                         Destination(
                             DestType.LOCAL, child.absolutePath, child.name,

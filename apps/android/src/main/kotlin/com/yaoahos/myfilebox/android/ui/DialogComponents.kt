@@ -115,6 +115,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.yaoahos.myfilebox.core.compareNatural
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
@@ -538,7 +539,10 @@ fun LocalTreePickerDialog(
                 if (!dir.isDirectory) emptyList() else dir.listFiles().orEmpty()
                     .filter { !it.name.startsWith(".") }
                     .filter { it.isDirectory || mode == TreePickerMode.FILE }
-                    .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+                    .sortedWith(
+                        compareBy<java.io.File> { !it.isDirectory }
+                            .thenComparator { x, y -> compareNatural(x.name, y.name) }
+                    )
             }.getOrDefault(emptyList())
         }
         loading = false

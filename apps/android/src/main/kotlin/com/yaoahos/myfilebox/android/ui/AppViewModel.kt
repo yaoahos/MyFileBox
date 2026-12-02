@@ -535,6 +535,14 @@ data class MyFileBoxState(
     /** 更新日志还在拉远端发布正文（本地已有内容时界面先显示本地的）。 */
     val updateLogLoading: Boolean = false,
     val loading: Boolean = false,
+    /**
+     * 群晖共享列表正在拉取（冷启动静默登录 / 首页自动预热）。
+     *
+     * 单独一个字段而不是复用 [loading]：那个是全局的，本地全盘扫描、目录读取、传输
+     * 都会写它，谁先结束谁就把 false 写回去。群晖首屏要等 QuickConnect 中继七八秒，
+     * 用全局标志会被本地扫描提前收掉，页面又变回空白。
+     */
+    val synoLoading: Boolean = false,
     val localUsedGb: Double = 0.0,
     val localFreeGb: Double = 0.0,
     val localTotalGb: Double = 0.0,
@@ -858,6 +866,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
 
     internal var localScanPending = false
+
+    /**
+     * 群晖首页的冷启动预热是否在跑（见 [AppViewModel.bootstrapSyno]）。
+     *
+     * restoreConnectionsOnLaunch 与页面挂载都会想拉一次共享列表，没有这个开关就会
+     * 并发两份登录/请求，QuickConnect 上反而更慢。
+     */
+    internal var synoBootstrapStarted = false
 
 
     /** 媒体库快路径的最近结果；全盘快照到达后与它合并。 */

@@ -85,6 +85,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import com.yaoahos.myfilebox.core.compareNatural
 
 
     // ---------------------------------------------------------------- search
@@ -160,7 +161,7 @@ internal fun AppViewModel.searchRootDestinations(ctx: FileContext): List<Destina
             File(state.localRoot.ifBlank { Environment.getExternalStorageDirectory().absolutePath })
                 .listFiles().orEmpty()
                 .filter { it.isDirectory && !it.name.startsWith('.') && it.canRead() }
-                .sortedBy { it.name.lowercase() }
+                .sortedWith(Comparator { a, b -> compareNatural(a.name, b.name) })
                 .map { Destination(DestType.LOCAL, it.absolutePath, it.name, "$MODULE_LABEL_LOCAL / ${it.name}", it.absolutePath) }
         }.getOrDefault(emptyList())
         FileContext.SYNO -> state.shares.map {

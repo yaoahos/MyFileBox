@@ -15,6 +15,7 @@ import com.yaoahos.myfilebox.core.FileKinds
 import com.yaoahos.myfilebox.core.FileKind
 import com.yaoahos.myfilebox.core.FolderCard
 import com.yaoahos.myfilebox.core.RecycleItem
+import com.yaoahos.myfilebox.core.compareNatural
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import java.io.BufferedInputStream
@@ -356,7 +357,7 @@ class LocalRepository(private val context: Context) {
         return runCatching { root.listFiles() }.getOrNull()
             ?.asSequence()
             ?.filter { it.isDirectory && !it.name.startsWith(".") && it.canRead() }
-            ?.sortedBy { it.name.lowercase(Locale.getDefault()) }
+            ?.sortedWith(Comparator { a, b -> compareNatural(a.name, b.name) })
             ?.map { dir ->
                 val count = runCatching {
                     dir.listFiles()?.count { !it.name.startsWith(".") }

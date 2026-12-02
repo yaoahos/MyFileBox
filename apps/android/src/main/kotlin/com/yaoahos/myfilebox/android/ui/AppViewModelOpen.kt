@@ -61,6 +61,7 @@ import com.yaoahos.myfilebox.core.RecycleItem
 import com.yaoahos.myfilebox.core.Session
 import com.yaoahos.myfilebox.core.ShareFolder
 import com.yaoahos.myfilebox.core.TabKey
+import com.yaoahos.myfilebox.core.compareNatural
 import com.yaoahos.myfilebox.core.ThemeMode
 import com.yaoahos.myfilebox.core.ThemePrefs
 import com.yaoahos.myfilebox.core.Volume
@@ -1357,7 +1358,7 @@ internal fun AppViewModel.collectOpenApps(
         return found.values
             .sortedWith(
                 compareByDescending<Pair<Int, OpenApp>> { it.first }
-                    .thenBy { it.second.label.lowercase() }
+                    .thenComparator { x, y -> compareNatural(x.second.label, y.second.label) }
             )
             .map { it.second }
     }

@@ -824,7 +824,9 @@ internal fun AppViewModel.restoreConnectionsOnLaunch() {
             if (saved.third.isNotBlank()) {
                 silentRelogin(saved.first.ifBlank { session.server }, saved.second.ifBlank { session.account }, saved.third)
             } else if (session.sid.isNotBlank()) {
-                refreshSyno()
+                // 走带通道修复的那条：冷启动时 endpoint 还是上次的（QuickConnect 中继多半已失效），
+                // 直接 refreshSyno 只会在超时后失败，用户要看到空白页等十几秒。
+                bootstrapSyno()
             }
         }
         warmConnections()
@@ -834,6 +836,9 @@ internal fun AppViewModel.restoreConnectionsOnLaunch() {
     /** 静默换 SID：失败不打扰用户，进入群晖页时会再明确提示。 */
 internal fun AppViewModel.silentRelogin(server: String, account: String, password: String) {
         viewModelScope.launch {
+            // 登录期间群晖首页是空的：挂上 synoLoading，页面显示「正在加载共享文件夹…」，
+            // 不然 QuickConnect 走中继要七八秒，这段时间就是一片空白。
+            state = state.copy(synoLoading = true)
             val parsed = dsm.parseServer(server, state.session?.https ?: true)
             val candidates = if (parsed.quickConnect) {
                 dsm.quickConnectCandidates(parsed.host)
@@ -860,9 +865,14 @@ internal fun AppViewModel.silentRelogin(server: String, account: String, passwor
                         )
                     )
                     persist()
-                    refreshSyno()
+                    // 走 bootstrapSyno 而不是 refreshSyno：它与页面挂载共用同一个开关，
+                    // 避免「登录成功拉一次 + 进群晖页再拉一次」两份请求同时打到 NAS。
+                    bootstrapSyno()
                     return@launch
                 }
             }
+            // 所有候选地址都登不上：不能让首页永远停在「正在加载」。
+            // 用户手动下拉时会自己再试一次，这里只把状态说清楚。
+            state = state.copy(synoLoading = false, message = "群晖登录状态已失效，请重新登录")
         }
     }

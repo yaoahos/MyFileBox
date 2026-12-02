@@ -158,9 +158,10 @@ internal fun SynoHome(state: MyFileBoxState, vm: AppViewModel, onVolume: () -> U
     val modules = state.prefs.moduleOrder
         .filter { it.startsWith("syno:") && vm.moduleVisible(it) }
     // 冷启动/静默登录后共享列表可能还没拉到：进到群晖首页发现是空的就自动刷一次，
-    // 不用用户手动下拉刷新才看到文件夹。
+    // 不用用户手动下拉刷新才看到文件夹。走 bootstrapSyno 而不是 refreshSyno：
+    // 它会先修 QuickConnect 通道，且与启动时的静默登录互斥，不会并发两份请求。
     LaunchedEffect(state.session?.sid) {
-        if (state.session != null && state.shares.isEmpty()) vm.refreshSyno()
+        if (state.session != null && state.shares.isEmpty()) vm.bootstrapSyno()
     }
     AppPullToRefreshBox(
         isRefreshing = state.refreshing,
@@ -240,6 +241,16 @@ internal fun SynoHome(state: MyFileBoxState, vm: AppViewModel, onVolume: () -> U
                                 (state.nameFilter.isNotBlank() || state.extensionFilter.isNotBlank())
                             ) {
                                 FilterEmptyHint(vm)
+                            } else if (shareCards.isEmpty() && state.synoLoading && !state.connectHint) {
+                                // 冷启动/静默登录期间列表确实是空的，但那是「还没拉到」。
+                                // 不给反馈时用户会一直盯着空白页，以为 NAS 上没有共享文件夹。
+                                SynoLoadingHint()
+                            } else if (shareCards.isEmpty() && !state.connectHint) {
+                                // 拉取结束、也没有连接提示，那就是 NAS 上确实没有共享文件夹。
+                                EmptyModules(
+                                    "群晖上没有共享文件夹",
+                                    "可在群晖「控制面板 › 共享文件夹」中创建"
+                                )
                             } else if (vm.viewMode(TabKey.SYNO) == "grid") {
                                 FolderGrid(shareCards, onClick = openShare, showCount = false)
                             } else {
@@ -376,6 +387,24 @@ private fun stateCountLabel(volume: Volume?): String = if (volume?.id == "v2") "
  * 状态查询必须由调用方在 item lambda 之外算好传进来：LazyColumn 的 item 有自己的
  * 重组作用域，参数只有不变的 vm 时会被跳过，网络回调后就一直停在首次的 null。
  */
+/** 共享列表还在拉取时的占位：避免冷启动阶段整页空白被当成「NAS 上没有共享文件夹」。 */
+@Composable
+private fun SynoLoadingHint() {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 36.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+        Text(
+            "正在加载共享文件夹…",
+            fontSize = 12.sp,
+            color = MutedText,
+            modifier = Modifier.padding(top = 12.dp)
+        )
+    }
+}
+
+
 @Composable
 internal fun DeviceNoticeRow(notice: String?) {
     val text = notice ?: return
