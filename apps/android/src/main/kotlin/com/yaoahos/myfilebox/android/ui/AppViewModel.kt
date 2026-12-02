@@ -688,9 +688,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (transfers.isEmpty()) transfers = loaded
         }
+        val restoredSession = loadSession()
+        // 群晖首页先用上次的快照顶上：冷启动要先静默换 SID、再拉共享与卷，QuickConnect
+        // 走中继时这段要好几秒。以前这段时间首页是空的，看起来就像「每次打开都要重新加载」。
+        val synoSnapshot = if (restoredSession != null) loadSynoSnapshot() else null
         state = state.copy(
             prefs = prefs,
-            session = loadSession(),
+            session = restoredSession,
+            shares = synoSnapshot?.shares ?: emptyList(),
+            volumes = synoSnapshot?.volumes ?: emptyList(),
             connections = loadConnections(),
             // 上次扫描得到的分类计数，先顶上，等这次全盘扫描完成再覆盖。
             categoryCounts = loadCounts(),

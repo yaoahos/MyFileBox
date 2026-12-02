@@ -157,11 +157,12 @@ internal fun SynoHome(state: MyFileBoxState, vm: AppViewModel, onVolume: () -> U
     val sharesByKey = state.shares.associateBy { it.key }
     val modules = state.prefs.moduleOrder
         .filter { it.startsWith("syno:") && vm.moduleVisible(it) }
-    // 冷启动/静默登录后共享列表可能还没拉到：进到群晖首页发现是空的就自动刷一次，
+    // 冷启动/静默登录后共享列表可能还没拉到：进到群晖首页就自动刷一次，
     // 不用用户手动下拉刷新才看到文件夹。走 bootstrapSyno 而不是 refreshSyno：
     // 它会先修 QuickConnect 通道，且与启动时的静默登录互斥，不会并发两份请求。
+    // 命中本地快照时列表已经有内容了，这里仍然要跑——那次是后台静默刷新。
     LaunchedEffect(state.session?.sid) {
-        if (state.session != null && state.shares.isEmpty()) vm.bootstrapSyno()
+        if (state.session != null) vm.bootstrapSyno()
     }
     AppPullToRefreshBox(
         isRefreshing = state.refreshing,

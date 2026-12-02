@@ -341,6 +341,13 @@ internal fun AppViewModel.login(server: String, account: String, password: Strin
                     )
                     val saved = if (remember) saveLogin(server, account, password) else {
                         clearSavedLogin()
+                        // 密码不存，但服务器与账号仍要记：登录表单要预填，群晖首页快照的
+                        // 归属也靠它们区分。只删密码时若不写这两项，会沿用上一次登录的
+                        // 服务器，快照就可能把上一台 NAS 的目录当成这一台的。
+                        prefsStore.edit()
+                            .putString("login_server", server)
+                            .putString("login_account", account)
+                            .apply()
                         true
                     }
                     state = state.copy(
@@ -477,6 +484,7 @@ internal fun AppViewModel.logout() {
         // 退出登录只结束会话，密码保留：下次登录表单直接预填，不用重新输一遍。
         // 但要抑制冷启动自动登录，否则「退出」等于没退。
         autoLoginSuppressed = true
+        clearSynoSnapshot()
         prefsStore.edit().putBoolean("auto_login_suppressed", true).apply()
         rememberSession = true
         persist()
@@ -506,6 +514,7 @@ internal fun AppViewModel.deleteSynoConnection() {
         )
         // 凭据都清了，自动登录抑制也没意义（没有可登录的东西），恢复默认。
         autoLoginSuppressed = false
+        clearSynoSnapshot()
         rememberSession = true
         prefsStore.edit()
             .remove("login_server")

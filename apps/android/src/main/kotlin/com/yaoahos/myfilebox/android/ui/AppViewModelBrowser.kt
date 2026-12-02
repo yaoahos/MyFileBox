@@ -515,6 +515,11 @@ internal fun AppViewModel.refreshSyno(skipRecovery: Boolean = false, retried: Bo
                 // 以前这里一律写 null，会把「已还原…」瞬间抹掉，看起来像没提示（3.9.17）。
                 message = if (shares.isEmpty()) "群晖上暂无共享文件夹" else state.message
             )
+            // 与下拉刷新共用同一份快照：登录后这一次拿到的结果，就是下次冷启动的首帧。
+            saveSynoSnapshot(
+                shares,
+                if (volumes.isNotEmpty()) volumes else state.volumes
+            )
         }
     }
 

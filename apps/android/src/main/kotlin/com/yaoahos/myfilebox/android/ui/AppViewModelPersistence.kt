@@ -28,6 +28,8 @@ import com.yaoahos.myfilebox.android.data.DeviceProfile
 import com.yaoahos.myfilebox.android.data.PREFS_NAME
 import com.yaoahos.myfilebox.android.data.SyncInterval
 import com.yaoahos.myfilebox.android.data.SyncSettings
+import com.yaoahos.myfilebox.android.data.SynoSnapshot
+import com.yaoahos.myfilebox.android.data.SynoSummaryCache
 import com.yaoahos.myfilebox.android.data.DsmRepository
 import com.yaoahos.myfilebox.android.data.nameMatchesFilter
 import com.yaoahos.myfilebox.android.data.itemMatchesFilter
@@ -561,3 +563,35 @@ internal fun AppViewModel.connectionsJson(): String {
         }
         return arr.toString()
     }
+
+
+// ---------------------------------------------------------------- 群晖首页快照
+
+/**
+ * 快照归属：登录时写入偏好的服务器与账号。
+ *
+ * 固定读偏好、不读 `state.session`：`session.server` 是解析后的展示名（可能带协议端口），
+ * 与登录时保存的原始输入不一定相同；两边取同一来源，才不会出现「同一台 NAS 却对不上、
+ * 缓存永远失效」。
+ */
+internal fun AppViewModel.synoCacheOwner(): String {
+    val server = prefsStore.getString("login_server", "").orEmpty().trim()
+    val account = prefsStore.getString("login_account", "").orEmpty().trim()
+    return if (server.isBlank()) "" else "$server|$account"
+}
+
+internal fun AppViewModel.loadSynoSnapshot(): SynoSnapshot? =
+    SynoSummaryCache.load(prefsStore, synoCacheOwner())
+
+/** 写快照走独立 IO：它是自己的 key，不需要挤进偏好快照的串行队列，也不该卡首帧。 */
+internal fun AppViewModel.saveSynoSnapshot(shares: List<ShareFolder>, volumes: List<Volume>) {
+    val owner = synoCacheOwner()
+    if (owner.isBlank()) return
+    viewModelScope.launch(Dispatchers.IO) {
+        SynoSummaryCache.save(prefsStore, owner, shares, volumes)
+    }
+}
+
+internal fun AppViewModel.clearSynoSnapshot() {
+    SynoSummaryCache.clear(prefsStore)
+}

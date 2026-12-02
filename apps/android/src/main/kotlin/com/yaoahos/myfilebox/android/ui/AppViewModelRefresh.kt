@@ -258,14 +258,16 @@ internal fun AppViewModel.bootstrapSyno() {
         viewModelScope.launch {
             // 用独立的 synoLoading，不碰全局 loading：后者会被本地扫描提前复位，
             // 群晖首屏就会在数据回来前变回空白。
+            // 命中快照时列表已经渲染出来了，这里只是后台刷新，界面上看不到加载态
+            // （SynoHome 只在列表为空时才显示「正在加载共享文件夹…」）。
             state = state.copy(synoLoading = true)
             try {
-                pullSynoSummary()
+                val refreshed = pullSynoSummary()
                 // 预热失败：pullSynoSummary 只把原因挂到界面上，不会自己重连。
                 // 冷启动最常见的失败就是中继地址过期，这里补一次自愈（重解析通道 + 换 SID），
                 // 修好后它会把共享列表重新拉一遍。等它跑完再收 loading，避免中间闪一下
                 // 「群晖上没有共享文件夹」。
-                if (state.shares.isEmpty() && state.connectHint) {
+                if (!refreshed && state.connectHint) {
                     requestSynoRecovery("群晖首页预热失败")
                     recoveryJob?.join()
                 }
@@ -441,8 +443,12 @@ internal suspend fun AppViewModel.pullLocalSnapshot() {
     }
 
 
-    /** 群晖共享 + 卷：两个请求互不依赖，并行发，转圈等慢的那个。 */
-internal suspend fun AppViewModel.pullSynoSummary() {
+    /** 群晖共享 + 卷：两个请求互不依赖，并行发，转圈等慢的那个。
+     *
+     * 返回本轮是否真的拿到数据（共享或卷任一成功）。[bootstrapSyno] 靠它决定要不要自愈：
+     * 有缓存时 `shares` 非空，不能再拿「列表是否为空」当失败判据。
+     */
+internal suspend fun AppViewModel.pullSynoSummary(): Boolean {
         // 同浏览页：要重建通道就先说明，别让用户只看一个转圈。
         val rebuilding = willRepairChannel()
         if (rebuilding) state = state.copy(repairingChannel = true)
@@ -452,25 +458,35 @@ internal suspend fun AppViewModel.pullSynoSummary() {
                 message = synoUnreachableMessage(),
                 connectHint = true
             )
-            return
+            return false
         }
         if (rebuilding) state = state.copy(repairingChannel = false)
         val session = state.session
         if (session == null || session.sid.isBlank()) {
             state = state.copy(message = "群晖登录状态已失效，请重新登录")
-            return
+            return false
         }
-        kotlinx.coroutines.coroutineScope {
+        return kotlinx.coroutines.coroutineScope {
             val sharesJob = async { runCatching { dsm.shares(session) } }
             val volumesJob = async { runCatching { dsm.volumes(session) } }
             val shares = sharesJob.await().getOrNull()
             val volumes = volumesJob.await().getOrNull()
             // 一次失败不清空已有列表：留在界面上的旧数据比空白有用。
+            val mergedShares = shares ?: state.shares
+            val mergedVolumes = volumes ?: state.volumes
+            val refreshed = shares != null || volumes != null
             state = state.copy(
-                shares = shares ?: state.shares,
-                volumes = volumes ?: state.volumes,
-                connectHint = false
+                shares = mergedShares,
+                volumes = mergedVolumes,
+                // 只有真拿到数据才算通道可用；两个请求都失败时保留原有提示，
+                // 否则「连不上」的提示会被这一行悄悄抹掉。
+                connectHint = if (refreshed) false else state.connectHint
             )
+            // 成功拿到结果就落一份快照，下次冷启动首帧直接显示。
+            if (refreshed) {
+                saveSynoSnapshot(mergedShares, mergedVolumes)
+            }
+            refreshed
         }
     }
 
