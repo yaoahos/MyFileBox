@@ -7,7 +7,6 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.text.KeyboardOptions
@@ -209,12 +208,24 @@ fun StorageCard(
 
 @Composable
 fun CategoryTile(name: String, count: String, icon: ImageVector, tint: Color, onClick: () -> Unit = {}) {
+    val interaction = remember { MutableInteractionSource() }
+    // **点击与按压反馈只作用在图标色块上**，名称与数量只是标签。
+    //
+    // 早先整列（色块 + 两行文字）都是点击区：点一下连名字和数量一起亮起来，
+    // 视觉上等于「整块卡片被按了」。用户要求的是「点按长按只选中图标即可」——
+    // 色块本身就是入口，文字是它的说明，不该跟着动。
+    // 触控面积仍然是整块色块（44dp），比纯图标大，符合最小触控区要求。
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.clip(RoundedCornerShape(14.dp)).pressClickable(onClick).padding(vertical = 2.dp)
+        modifier = Modifier.padding(vertical = 2.dp)
     ) {
         Box(
-            Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(tint),
+            Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .pressFeedback(interaction, overrideColor = Color.White)
+                .hapticClickable(interactionSource = interaction, onClick = onClick)
+                .background(tint),
             contentAlignment = Alignment.Center
         ) {
             Icon(icon, null, tint = Color.White, modifier = Modifier.size(21.dp))
@@ -284,18 +295,19 @@ fun FolderCard(item: FolderCard, onClick: () -> Unit) {
 }
 
 /**
- * 列表行之间的分隔线：整行贯通 + 中性灰。
+ * 列表行之间的分隔不再画线，改用「行内垂直留白 + 行间间距」区分。
  *
- * 之前是从图标右侧缩进着画的（文件夹 74dp、文件 60dp），两套缩进混排时线头
- * 长短不一；颜色又是 outline（#E2E9F5）再乘 0.55 透明度，落在 #F1F5FC 的
- * 页面底色上对比不到 10 级，看着像断成几截、没画全。
- *
- * 现在统一：列表本身已有 16dp 内容内边距，这里不再额外缩进；颜色取
- * onSurface 的 11%（浅色下是浅灰蓝，深色下自动变浅），线清楚但不抢内容。
+ * 去掉线的理由：卡片本身已经有圆角与选中底色，线在浅色主题下对比度只有
+ * 10 级左右（看似断成几截），深色下又容易和卡片边框叠成双层。文件列表是
+ * 密集滚动的长列表，线越少、留白越稳，扫读越快。行距由各行的 vertical
+ * 内边距承担（见 [FileRow] / [FolderListRow]），这里只保留行间间距。
  */
+const val FILE_ROW_GAP_DP = 2
+
 @Composable
 fun FileListDivider() {
-    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.11f))
+    // 保留函数名以兼容既有调用点：视觉上改为留白，不再绘制任何内容。
+    Spacer(Modifier.height(FILE_ROW_GAP_DP.dp))
 }
 
 @Composable
@@ -314,7 +326,7 @@ fun FolderList(
     showMore: Boolean = false
 ) {
     Column(Modifier.padding(horizontal = 16.dp)) {
-        items.forEach { item ->
+        items.forEachIndexed { folderIndex, item ->
             val id = "home-folder:${item.path}"
             FolderListRow(
                 name = item.name,
@@ -329,7 +341,11 @@ fun FolderList(
                 onMore = { onMore(item) },
                 showMore = showMore
             )
-            FileListDivider()
+            // 只在「后面还有内容」时补行间距：最后一个文件夹后面没有文件时
+            // 多出的间隔会让列表底部凭空多出一截空白，看起来像内容被截断。
+            if (folderIndex != items.lastIndex || files.isNotEmpty()) {
+                FileListDivider()
+            }
         }
         files.forEachIndexed { index, file ->
             val id = file.id
@@ -361,12 +377,15 @@ fun FolderListRow(
     selecting: Boolean = false,
     onLongClick: () -> Unit = {},
     onUnfavorite: (() -> Unit)? = null,
+    /** 见 [FileRow.deferredClick]：点文件夹一定会跳页，默认延后执行以让按压淡片可见。 */
+    deferredClick: Boolean = !selecting,
     onClick: () -> Unit,
     // 文件夹不再带三点按钮（清单 17）：默认无 onMore。
     onMore: (() -> Unit)? = null,
     showMore: Boolean = false
 ) {
     val shape = RoundedCornerShape(12.dp)
+    val actualClick = if (deferredClick) rememberFlashClick(onClick) else onClick
     Row(
         Modifier
             .fillMaxWidth()
@@ -379,8 +398,9 @@ fun FolderListRow(
                     shape = shape
                 ) else Modifier
             )
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 4.dp, vertical = 5.dp),
+            .hapticCombinedClickable(onClick = actualClick, onLongClick = onLongClick)
+            // 与 [FileRow] 同口径：去掉分割线后靠行内留白分组，5dp → 9dp。
+            .padding(horizontal = 4.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         FolderGlyph(38)
@@ -555,8 +575,8 @@ private fun HomeFileTile(
                     shape = shape
                 ) else Modifier
             )
-            .pressScale(interaction)
-            .combinedClickable(
+            .pressFeedback(interaction)
+            .hapticCombinedClickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
                 onClick = onClick,
@@ -617,8 +637,8 @@ private fun FolderTile(
                     shape = shape
                 ) else Modifier
             )
-            .pressScale(interaction)
-            .combinedClickable(
+            .pressFeedback(interaction)
+            .hapticCombinedClickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
                 onClick = onClick,
@@ -702,8 +722,8 @@ fun BrowserFolderTile(
                     shape = shape
                 ) else Modifier
             )
-            .pressScale(interaction)
-            .combinedClickable(
+            .pressFeedback(interaction)
+            .hapticCombinedClickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
                 onClick = onClick,

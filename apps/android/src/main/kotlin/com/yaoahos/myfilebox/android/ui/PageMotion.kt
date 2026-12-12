@@ -1,10 +1,11 @@
 package com.yaoahos.myfilebox.android.ui
 
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.ui.unit.IntOffset
 
 /**
@@ -59,9 +60,15 @@ fun pageTransition(pop: Boolean): ContentTransform {
     } else {
         slideOutHorizontally(animationSpec = spec) { -it / 3 }
     }
-    return (enter togetherWith exit).apply {
-        targetContentZIndex = if (pop) -1f else 1f
-    }
+    // 关掉默认的尺寸动画。两个页面都是整屏，尺寸本该恒定；但只要有一页在转场中
+    // 内容高度变了（列表从空到有、键盘收起），默认的 SizeTransform 会用 spring
+    // 把整块内容缩一下再弹回去，看起来就是「返回时页面回弹一下」。
+    return ContentTransform(
+        targetContentEnter = enter,
+        initialContentExit = exit,
+        targetContentZIndex = if (pop) -1f else 1f,
+        sizeTransform = SizeTransform(clip = true) { _, _ -> snap() }
+    )
 }
 
 /**
@@ -75,7 +82,12 @@ fun tabTransition(toRight: Boolean): ContentTransform {
     val spec = tween<IntOffset>(PageMotion.TAB_DURATION_MS, easing = PageMotion.Easing)
     val enter = slideInHorizontally(animationSpec = spec) { if (toRight) it else -it }
     val exit = slideOutHorizontally(animationSpec = spec) { if (toRight) -it else it }
-    return (enter togetherWith exit).apply { targetContentZIndex = 1f }
+    return ContentTransform(
+        targetContentEnter = enter,
+        initialContentExit = exit,
+        targetContentZIndex = 1f,
+        sizeTransform = SizeTransform(clip = true) { _, _ -> snap() }
+    )
 }
 
 /** 由 [PageMotionKind] 取得实际转场。 */

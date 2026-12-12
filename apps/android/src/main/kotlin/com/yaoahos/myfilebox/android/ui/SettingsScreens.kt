@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material3.RadioButton
 import androidx.compose.runtime.LaunchedEffect
@@ -61,6 +62,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Logout
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.SystemUpdate
@@ -101,9 +103,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.zIndex
 import com.yaoahos.myfilebox.android.update.GitHubUpdater
@@ -130,6 +130,7 @@ fun SettingsScreen(
     var chooseDownload by remember { mutableStateOf(false) }
     var downloadPickerPath by remember { mutableStateOf("") }
     var showCacheDays by remember { mutableStateOf(false) }
+    var showRecycleDays by remember { mutableStateOf(false) }
     var showConcurrency by remember { mutableStateOf(false) }
     var confirmCleanCache by remember { mutableStateOf(false) }
     var openDefaultsExpanded by remember { mutableStateOf(false) }
@@ -184,13 +185,27 @@ fun SettingsScreen(
             }
         }
         item {
-            // 「最近」的展示口径。默认都关掉噪音：但只影响「最近」这一处，
-            // 进目录里看文件始终不受影响。
-            SettingsSection("最近文件") {
+            // 「显示隐藏文件」与「最近」的两项过滤合并成一个「文件显示」分组：
+            // 三者都是「列表里显示什么」这一件事，分开摆会让用户以为开关作用范围不同。
+            // 实际作用范围确有差别（隐藏文件作用于整个本地端，后两项只作用于「最近」），
+            // 所以说明文案要写清范围，而不是拆成两个分组。
+            SettingsSection("文件显示") {
+                SettingRow(
+                    Icons.Outlined.VisibilityOff,
+                    "显示隐藏文件",
+                    "包括以「.」开头的文件和文件夹",
+                    onClick = { vm.setShowHiddenFiles(!state.prefs.showHiddenFiles) },
+                    trailing = {
+                        Switch(
+                            checked = state.prefs.showHiddenFiles,
+                            onCheckedChange = vm::setShowHiddenFiles
+                        )
+                    }
+                )
                 SettingRow(
                     Icons.Outlined.History,
                     "隐藏备份副本",
-                    "「最近」不显示 .bak 等备份副本",
+                    "「最近」不显示 .bak 等副本",
                     onClick = { vm.setHideRecentBackups(!state.hideRecentBackups) },
                     trailing = {
                         Switch(
@@ -335,6 +350,16 @@ fun SettingsScreen(
                     else "超过 ${state.prefs.cacheKeepDays} 天自动清理",
                     onClick = { showCacheDays = true }
                 )
+                // 回收站的保留周期从回收站页搬到这里：它是一条**配置**，
+                // 不该和「看哪些文件」这种浏览操作混在同一屏（用户明确要求移到
+                // 存储与缓存，参照缓存自动清理那一项）。
+                SettingRow(
+                    Icons.Outlined.DeleteOutline,
+                    "回收站自动清理",
+                    if (state.prefs.recycleDays <= 0) "永不自动清理"
+                    else "超过 ${state.prefs.recycleDays} 天自动彻底删除",
+                    onClick = { showRecycleDays = true }
+                )
                 SettingRow(
                     Icons.Outlined.DeleteSweep,
                     "立即清理缓存",
@@ -429,6 +454,51 @@ fun SettingsScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { showCacheDays = false }) { Text("取消") } }
+        )
+    }
+    if (showRecycleDays) {
+        // 回收站保留周期：0 = 永不自动清理，其余按天数彻底删除。
+        AlertDialog(
+            onDismissRequest = { showRecycleDays = false },
+            title = { Text("回收站自动清理", fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text(
+                        "超过所选天数的项目会被彻底删除，无法还原。",
+                        fontSize = 12.sp,
+                        color = MutedText,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
+                    listOf(
+                        0 to "永不自动清理",
+                        7 to "7 天后清理",
+                        30 to "30 天后清理",
+                        90 to "90 天后清理"
+                    ).forEach { (days, label) ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    showRecycleDays = false
+                                    vm.setRecycleDays(days)
+                                }
+                                .padding(vertical = 10.dp, horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = state.prefs.recycleDays == days,
+                                onClick = {
+                                    showRecycleDays = false
+                                    vm.setRecycleDays(days)
+                                }
+                            )
+                            Text(label, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showRecycleDays = false }) { Text("取消") } }
         )
     }
     if (showConcurrency) {
@@ -649,12 +719,12 @@ private fun ReorderableRow(
 
     // 手势只挂在拖动把手上，而且要长按才生效：普通上下滑动列表不会误触发排序，
     // 想直接把列表当点击区扫过去也不会把行拖走（之前按下即拖，一碰就乱）。
-    // 长按触发时给一次触觉反馈，用户能明确感知「现在开始拖了」。
-    val haptics = LocalHapticFeedback.current
+    //
+    // 这里**不做触觉反馈**：项目口径是「全软件不震动」（参照 MyPurePlayer），
+    // 拖动开始由把手变宽 + 行抬起阴影表达，视觉已经足够明确。
     val handleModifier = Modifier.pointerInput(shared, index) {
         detectDragGesturesAfterLongPress(
             onDragStart = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 shared?.start(index)
             },
             onDragEnd = {
@@ -922,9 +992,28 @@ private fun SettingRow(icon: ImageVector, title: String, subtitle: String, onCli
 
 @Composable
 fun SubPageHeader(title: String, onBack: () -> Unit, trailing: (@Composable () -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        // 行高钉死 40dp：普通态右侧可能是 48dp 的菜单按钮，选择态是 40dp 的全选，
+        // 不固定会让顶栏在两态间差 8dp，页面内容跟着上下动。
+        Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 14.dp),
+        // 返回图标、标题、右侧操作三者垂直居中对齐；
+        // 返回按钮改成了无底板纯图标，若不对齐会明显偏上。
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         CircleBackButton(onClick = onBack)
-        Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = 12.dp))
+        Text(
+            title,
+            // 19sp：与浏览页（基准）一致。24sp 只在「传输」这种二级页标题上显得过大，
+            // 且与选择态的「已选择 N 项」字号不一致，跨页对照就是没对齐。
+            fontSize = 19.sp,
+            fontWeight = FontWeight.Bold,
+            lineHeight = 24.sp,
+            maxLines = 1,
+            // 间隔 11dp：与 BrowseScreen 的标题起始位置（14 + 40 + 11 = 65dp）一致。
+            // 所有二级页、传输页、浏览页由此共用同一条标题竖线；
+            // 选择态的「已选择 N 项」也在这一条线上，切换时不会左右挪。
+            modifier = Modifier.weight(1f).padding(start = 11.dp)
+        )
         trailing?.invoke()
     }
 }

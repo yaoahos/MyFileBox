@@ -2,7 +2,6 @@ package com.yaoahos.myfilebox.android.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -31,7 +31,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Circle
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -39,6 +42,7 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
@@ -143,8 +147,13 @@ fun TransferCenter(state: MyFileBoxState, vm: AppViewModel) {
             it.status == TransferStatus.PAUSED
     }
     val history = visible.filter { it.status != TransferStatus.RUNNING && it.status != TransferStatus.PAUSED }
+    // 多选是传输中心全局的，不按 Tab 分开：用户在「进行中」长按选中两条、
+    // 切到「记录」再选一条，底栏的批量操作应当一起处理它们。
+    val selecting = state.transferSelecting
+    val selectedIds = state.transferSelected
     var menuTask by remember { mutableStateOf<TransferTask?>(null) }
     var detailTask by remember { mutableStateOf<TransferTask?>(null) }
+    var confirmDeleteFiles by remember { mutableStateOf(false) }
     val pagerState = androidx.compose.foundation.pager.rememberPagerState(initialPage = 0) { 2 }
     val coroutineScope = rememberCoroutineScope()
     androidx.compose.runtime.LaunchedEffect(pagerState.currentPage) { tab = pagerState.currentPage }
@@ -166,24 +175,48 @@ fun TransferCenter(state: MyFileBoxState, vm: AppViewModel) {
             .padding(top = rememberStableStatusBarTop())
             .imePadding()
     ) {
-        SubPageHeader("传输", vm::closeTransferCenter)
-
-        // 副标题要如实反映状态：全部暂停时不能再写「正在传输」。
-        val activeCount = running.count {
-            it.status == TransferStatus.RUNNING || it.status == TransferStatus.QUEUED
-        }
-        val pausedCount = running.size - activeCount
-        Text(
-            when {
-                activeCount > 0 && pausedCount > 0 -> "$activeCount 个任务正在传输 · $pausedCount 个已暂停"
-                activeCount > 0 -> "$activeCount 个任务正在传输"
-                pausedCount > 0 -> "$pausedCount 个任务已暂停"
-                else -> "查看传输进度和记录"
-            },
-            fontSize = 13.sp,
-            color = MutedText,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
+        val allIds = (running + history).map { it.id }.toSet()
+        val allChosen = allIds.isNotEmpty() && selectedIds.containsAll(allIds)
+        val selectAllTrailing: (@Composable () -> Unit)? = if (selecting) {
+            {
+                SelectionSelectAllButton(
+                    allSelected = allChosen,
+                    onClick = {
+                        // 取消全选只清勾选、保持选择态（用户原话：取消全选是清空选择，
+                        // 不是退出选择状态）。
+                        if (allChosen) vm.deselectAllTransfers()
+                        // 已选了几条但没全选时，这一下点的是「全选」，不是清空。
+                        else vm.selectAllTransfers(allIds)
+                    }
+                )
+            }
+        } else null
+        SubPageHeader(
+            if (selecting) "已选择 ${selectedIds.size} 项" else "传输",
+            // 选择态下返回箭头先退出选择态：这时用户想退的是「选错的那几条」，
+            // 不是整个传输页。与文件列表的选择态行为一致。
+            if (selecting) vm::clearTransferSelection else vm::closeTransferCenter,
+            // 右上角只放一个图标：选择态是全选，普通态是「清空记录」。
+            //
+            // 「清空记录」原来是「记录」Tab 下方右对齐的文字按钮，占掉一整行高度：
+            // 有历史时才出现、清空后又消失，列表就跟着上下跳一次；
+            // 而且它是页面级动作，位置该在顶栏而不是列表里。
+            // 两者都是 40dp 的 HeaderIcon，切换时行高不变。
+            trailing = selectAllTrailing ?: if (history.isNotEmpty()) {
+                {
+                    HeaderIcon(Icons.Outlined.DeleteSweep, "清空记录") { confirmClear = true }
+                }
+            } else {
+                null
+            }
         )
+
+        // 标题下方不再挂说明行。
+        //
+        // 原先那行会写「N 个任务正在传输 · M 个已暂停 / 查看传输进度和记录」。
+        // 前一种信息在 Tab 上的计数里已经有了（「进行中 3」），后一种是纯粹的废话；
+        // 用户明确要求「去除传输页顶部标题下方的说明」。要立刻知道几条在传，
+        // 看下面 Tab 的角标即可。
 
         // Tab 切换条：进行中 / 记录，样式与首页分栏一致。
         Row(
@@ -200,18 +233,6 @@ fun TransferCenter(state: MyFileBoxState, vm: AppViewModel) {
             }
             TransferTab("记录", history.size, pagerState.currentPage == 1, Modifier.weight(1f)) {
                 coroutineScope.launch { pagerState.animateScrollToPage(1) }
-            }
-        }
-
-        if (pagerState.currentPage == 1 && history.isNotEmpty()) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.End
-            ) {
-                TextButton(onClick = { confirmClear = true }) {
-                    Icon(Icons.Outlined.History, null, modifier = Modifier.size(15.dp))
-                    Text("清空记录", fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp))
-                }
             }
         }
 
@@ -237,33 +258,50 @@ fun TransferCenter(state: MyFileBoxState, vm: AppViewModel) {
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(top = 10.dp)
                     )
-                    Text(
-                        if (page == 0) "上传、下载的进度会在通知栏和这里同时显示"
-                        else "完成的上传、下载会保留在这里，长按可管理",
-                        fontSize = 13.sp,
-                        color = MutedText,
-                        modifier = Modifier.padding(top = 4.dp, start = 20.dp, end = 20.dp)
-                    )
+                    // 不再挂第二行解释：标题已经说清状态，
+                    // 「进度会在通知栏显示」「长按可管理」都是操作提示，属于噪声。
                 }
             } else {
                 // 有内容时列表靠顶部显示，不垂直居中；行距紧凑。
                 LazyColumn(
                     Modifier.fillMaxWidth().fillMaxHeight(),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
+                    // 底部必须留出悬浮操作栏的高度：选择态会画一条 62dp 胶囊
+                    // （外加系统导航栏与 12dp 底距），列表滚到底时最后一张卡片
+                    // 否则会被它压住一半。这个值是动态的——三键导航比手势导航更高。
+                    contentPadding = PaddingValues(
+                        start = 20.dp, end = 20.dp, top = 6.dp,
+                        bottom = if (selecting) 6.dp + bottomBarClearance() else 6.dp
+                    ),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     itemsIndexed(shown, key = { _, it -> it.id }) { index, task ->
                         TransferTaskCard(
                             task = task,
+                            selected = task.id in selectedIds,
+                            selecting = selecting,
                             onClick = {
-                                // 已完成的记录（单文件 / 文件夹 / 多选）都按「打开产物」处理：
-                                // 文件夹直接跳到目标目录，单文件直接打开。只有未完成 / 失败
-                                // 的记录才进详情，让用户看逐文件状态和失败原因。
-                                if (task.status == TransferStatus.SUCCESS) vm.openTransferTask(task)
-                                else detailTask = task
+                                // 选择态：点一下切换勾选，不再打开记录；否则会边选边跳页。
+                                if (selecting) {
+                                    vm.toggleTransferSelected(task.id)
+                                } else if (task.status == TransferStatus.SUCCESS) {
+                                    // 已完成的记录（单文件 / 文件夹 / 多选）都按「打开产物」处理：
+                                    // 文件夹直接跳到目标目录，单文件直接打开。只有未完成 / 失败
+                                    // 的记录才进详情，让用户看逐文件状态和失败原因。
+                                    vm.openTransferTask(task)
+                                } else {
+                                    detailTask = task
+                                }
                             },
-                            onLongPress = { menuTask = task },
-                            onInfo = { detailTask = task }
+                            onLongPress = {
+                                // 长按进入选择态；已选择时再长按不做任何事，避免重复动作。
+                                if (!selecting) vm.toggleTransferSelected(task.id)
+                            },
+                            onInfo = {
+                                // 选择态下「详情」按钮改为打开这条的单条菜单：批量操作覆盖不到
+                                // 的项（重新下载 / 单项暂停 / 只看这一条的详情）都在那里，
+                                // 否则进入选择态后用户就没有入口做单条操作了。
+                                if (selecting) menuTask = task else detailTask = task
+                            }
                         )
                         // 记录之间留出间距：只靠卡片自身的圆角和边框，相邻两张看着仍然黏在一起。
                         if (index != shown.lastIndex) Spacer(Modifier.height(8.dp))
@@ -271,6 +309,99 @@ fun TransferCenter(state: MyFileBoxState, vm: AppViewModel) {
                 }
             }
         }
+    }
+
+    // 选择态的底栏：与文件列表同一套 SelectionActionBar，交互一致。
+    //
+    // 四个动作按「最常用 → 最危险」从左到右排，删除放最右并标红：
+    // 暂停/恢复是最常做的一次性操作，重试只对失败项有意义，删记录清壳，
+    // 删文件不可逆。批量不做「打开」，因为每条记录打开的位置各不相同。
+    if (selecting) {
+        val chosen = visible.filter { it.id in selectedIds }
+        val hasChosen = chosen.isNotEmpty()
+        val canPause = chosen.any {
+            it.status == TransferStatus.RUNNING || it.status == TransferStatus.QUEUED
+        }
+        val canResume = chosen.any {
+            it.status == TransferStatus.PAUSED || it.status == TransferStatus.FAILED
+        }
+        // 重新下载 / 重新上传：只对终态（完成 / 失败 / 取消 / 丢失）有意义。
+        // 正在跑或暂停中的应该走「恢复」，重来一遍等于白费已传的字节。
+        val canRestart = chosen.any {
+            it.status == TransferStatus.SUCCESS || it.status == TransferStatus.FAILED ||
+                it.status == TransferStatus.CANCELLED || it.status == TransferStatus.MISSING
+        }
+        // 方向决定图标：「重新下载」用刷新箭头、全是上传时用云上传。
+        // 标签统一叫「重传」——底栏 5 项等分，每项只有约 60dp 宽，
+        // 「重新下载」「重新上传」都会被 `maxLines = 1` 截成省略号，读不出是哪个动作。
+        // 图标 + contentDescription 已经能区分方向。
+        val allDownload = hasChosen && chosen.all { it.mode == TransferMode.DOWNLOAD }
+        val allUpload = hasChosen && chosen.all { it.mode == TransferMode.UPLOAD }
+        val restartIcon = if (allUpload) Icons.Outlined.CloudUpload else Icons.Outlined.Refresh
+        val restartDesc = when {
+            !hasChosen -> "重传"
+            allDownload -> "重新下载"
+            allUpload -> "重新上传"
+            else -> "重新传输"
+        }
+        // 选择栏必须放在一个有 BoxScope 的容器里才能 `align(BottomCenter)`：
+        // 这三个页面（回收站 / 搜索 / 传输）的根容器是 Column 或 pullRefresh 的
+        // BoxScope，但在 `if (selecting)` 分支里已经出了那个作用域，`align` 无处可依。
+        // 这里补一个定位层，结构与浏览页（基准）等价：都是 Box + align(BottomCenter)。
+        // 不再多套一层全屏 Box：那层节点每次切换选择态都参与测量，
+        // 是页面「跳一下」的来源之一。直接调用，组件内部自己贴底 + 给留白。
+                // 定位层：这一栏是覆盖页的浮层，必须自己钉在屏幕底部。
+        // 直接调用时它是宿主 Box 的第一个子元素，会默认落在左上角——
+        // 真机上「选择后操作栏跑到顶部」就是这么来的。
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            SelectionActionBar(
+                actions = buildList {
+                    add(SelectionAction(Icons.Outlined.Pause, "暂停", enabled = hasChosen && canPause) {
+                        vm.pauseSelectedTransfers()
+                    })
+                    add(SelectionAction(Icons.Outlined.PlayArrow, "恢复", enabled = hasChosen && canResume) {
+                        vm.resumeSelectedTransfers()
+                    })
+                    // 放在恢复之后、删除之前：它是「再传一遍」的正向动作，
+                    // 与两个删除动作拉开距离，避免误触。
+                    add(SelectionAction(restartIcon, restartDesc, enabled = hasChosen && canRestart) {
+                        vm.restartSelectedTransfers()
+                    })
+                    add(SelectionAction(Icons.Outlined.DeleteSweep, "删记录", enabled = hasChosen) {
+                        vm.deleteSelectedTransferRecords()
+                    })
+                    add(SelectionAction(Icons.Outlined.Delete, "删文件", enabled = hasChosen, danger = true) {
+                        confirmDeleteFiles = true
+                    })
+                },
+                // 外层 Box 已用 contentAlignment 压到底，内层不再需要 align；
+                // 外边距由调用方给（组件本身不含留白，见 SelectionActionBar 注释）。
+            )
+        }
+        // 返回不在这里处理：系统返回与左边缘侧滑统一走 AppRoot 的 performBack
+        //（选择态 → 关页面），页面内不再注册 BackHandler，避免两套层级交替生效。
+    }
+
+    if (confirmDeleteFiles) {
+        val chosen = visible.filter { it.id in selectedIds }
+        AlertDialog(
+            onDismissRequest = { confirmDeleteFiles = false },
+            title = { Text("删除记录与文件") },
+            text = {
+                Text(
+                    "将删除 ${chosen.size} 条记录，并删除它们的产物：" +
+                        "下载任务会删掉本机上的文件，上传任务会删掉远端的文件。" +
+                        "此操作不可恢复。"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDeleteFiles = false
+                    vm.deleteSelectedTransferFiles()
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDeleteFiles = false }) { Text("取消") } }
+        )
     }
 
     if (confirmClear) {
@@ -890,7 +1021,9 @@ private fun TransferTaskCard(
     task: TransferTask,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
-    onInfo: () -> Unit
+    onInfo: () -> Unit,
+    selected: Boolean = false,
+    selecting: Boolean = false
 ) {
     val statusColor = when (task.status) {
         TransferStatus.QUEUED -> MutedText
@@ -906,10 +1039,15 @@ private fun TransferTaskCard(
     }
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
-        // 记录与记录之间靠这条细边框分隔：只靠卡片底色太淡，连续看下来是一片灰。
-        border = BorderStroke(1.dp, MutedText.copy(alpha = 0.18f)),
-        modifier = Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongPress)
+        // 选中态用主色浅底 + 主色描边，未选中保持原中性底色：
+        // 传输卡片本身已经有状态色（绿 / 橙 / 红），选中不能再用状态色，否则两种语义打架。
+        color = if (selected)
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
+        border = if (selected)
+            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+        else BorderStroke(1.dp, MutedText.copy(alpha = 0.18f)),
+        modifier = Modifier.fillMaxWidth().hapticCombinedClickable(onClick = onClick, onLongClick = onLongPress)
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             // 列表卡片只留「多大、什么时候」，操作类型与来源 / 目标目录全部收进详情：
@@ -940,6 +1078,19 @@ private fun TransferTaskCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(transferIcon(task.mode), null, tint = statusColor, modifier = Modifier.size(16.dp))
+                    // 选择态一律显示空心圈（已选则实心勾），让「哪些能选」和「选了哪些」
+                    // 在同一位置表达；不选时什么都不画，避免多一个视觉元素。
+                    if (selecting) {
+                        Box(Modifier.matchParentSize(), contentAlignment = Alignment.BottomEnd) {
+                            Icon(
+                                if (selected) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
+                                if (selected) "已选择" else "未选择",
+                                tint = if (selected) MaterialTheme.colorScheme.primary
+                                else MutedText.copy(alpha = 0.45f),
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
                 }
                 Column(Modifier.weight(1f).padding(start = 10.dp)) {
                     Text(

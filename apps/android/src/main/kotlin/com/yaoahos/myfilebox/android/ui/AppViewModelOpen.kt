@@ -161,42 +161,6 @@ internal fun AppViewModel.sourceContext(file: FileEntry): Pair<FileContext, Stri
     }
 
 
-internal fun AppViewModel.openPreview(file: FileEntry) {
-        if (file.isFolder) {
-            state = state.copy(fileSheet = null, message = "文件夹不支持预览")
-            return
-        }
-        val textLike = file.kind != FileKind.VIDEO && file.kind != FileKind.AUDIO &&
-            file.name.substringAfterLast('.', "").lowercase() in
-            setOf("txt", "md", "json", "xml", "csv", "log")
-        if (!textLike && file.kind != FileKind.AUDIO && file.kind != FileKind.VIDEO) {
-            requestOpen(file)
-            return
-        }
-        // 视频交给外部播放器在线播放：不落地、不受体积限制（见 openRemoteFile）。
-        if (file.kind == FileKind.VIDEO) {
-            requestOpen(file)
-            return
-        }
-        val (ctx, netId) = sourceContext(file)
-        val onDisk = file.path.startsWith("/") && File(file.path).exists()
-        if (!onDisk) {
-            val limit = if (file.kind == FileKind.AUDIO) PREVIEW_AUDIO_LIMIT else PREVIEW_TEXT_LIMIT
-            if (file.sizeBytes > limit) {
-                state = state.copy(
-                    fileSheet = null,
-                    preview = null,
-                    message = "「${file.name}」约 ${LocalRepository.formatSize(file.sizeBytes)}，" +
-                        "超过在线预览上限 ${LocalRepository.formatSize(limit)}，请下载后用其它应用查看"
-                )
-                return
-            }
-        }
-        state = state.copy(fileSheet = null, preview = file)
-        if (!onDisk) preparePreview(file, ctx, netId)
-    }
-
-
 internal fun AppViewModel.renameFile(file: FileEntry, newName: String) {
         val trimmed = newName.trim()
         if (trimmed.isBlank()) return
@@ -326,7 +290,7 @@ internal fun AppViewModel.compressFiles(
 
 internal fun AppViewModel.downloadSubfolders(path: String): List<Pair<String, String>> {
         return runCatching {
-            local.list(path)
+            local.list(path, state.prefs.showHiddenFiles)
                 .filter { it.isFolder }
                 .map { it.path to it.name }
         }.getOrDefault(emptyList())
@@ -354,7 +318,7 @@ internal fun AppViewModel.requestOpen(
         forceNetId: String? = null
     ) {
         state = state.copy(
-            fileSheet = null, preview = null, openWith = null,
+            fileSheet = null, openWith = null,
             openForceCtx = forceCtx?.name ?: "",
             openForceNetId = forceNetId ?: ""
         )
@@ -815,59 +779,6 @@ internal fun AppViewModel.openImageGallery(file: FileEntry, app: String = "") {
     }
 
 
-    /** 预览缓存：同样走传输中心，能在「进行中」看到下载进度，而不是只有一个转圈。 */
-internal fun AppViewModel.preparePreview(file: FileEntry, ctx: FileContext, netId: String?) {
-        if (file.path.startsWith("/") && File(file.path).exists()) return
-        val session = state.session
-        val connection = state.connections.firstOrNull { it.id == netId }
-        // 缓存文件名带上 id 与内容戳：同路径不同文件不会互相覆盖，远端内容变了
-        // 也会换成新缓存（见 cacheStampOf）。
-        val cache = File(
-            getApplication<Application>().cacheDir,
-            "preview-${file.id.hashCode()}-${cacheStampOf(file)}-${safeCacheName(file.name)}"
-        )
-        launchTransferTask(
-            mode = TransferMode.DOWNLOAD,
-            title = file.name,
-            detail = "预览 · 缓存到本机",
-            itemCount = 1,
-            byteCount = file.sizeBytes,
-            verb = "预览",
-            quiet = true,
-            onDone = { ok ->
-                if (ok && cache.isFile && cache.length() > 0) {
-                    state = state.copy(
-                        preview = file.copy(
-                            path = cache.absolutePath,
-                            sizeLabel = LocalRepository.formatSize(cache.length())
-                        )
-                    )
-                } else {
-                    state = state.copy(preview = null)
-                }
-            }
-        ) { reporter ->
-            var ok = withContext(Dispatchers.IO) {
-                when (ctx) {
-                    FileContext.SYNO ->
-                        session?.let { dsm.download(it, file.path, cache, onBytes = { b -> reporter.bytes(b) }) } ?: false
-                    FileContext.NET -> connection?.let { network.download(it, file.path, cache) } ?: false
-                    FileContext.LOCAL -> false
-                }
-            }
-            if (!ok && ctx == FileContext.SYNO && renewSynoSession()) {
-                ok = state.session?.let {
-                    dsm.download(it, file.path, cache, onBytes = { b -> reporter.bytes(b) })
-                } ?: false
-            }
-            if (!ok) lastTransferError = dsm.lastError ?: network.lastError ?: "无法读取该文件"
-            ok
-        }
-    }
-
-
-internal fun AppViewModel.closePreview() { state = state.copy(preview = null) }
-
 internal fun AppViewModel.closeOpenWith() { state = state.copy(openWith = null) }
 
 
@@ -954,8 +865,7 @@ internal fun AppViewModel.extractAlways(file: FileEntry) {
         val next = state.prefs.openDefaults.toMutableMap()
         next[key] = EXTRACT_TARGET
         state = state.copy(
-            fileSheet = null, preview = null,
-            openWith = null, openWithApps = emptyList(), openWithLoading = false,
+            fileSheet = null,             openWith = null, openWithApps = emptyList(), openWithLoading = false,
             prefs = state.prefs.copy(openDefaults = next),
             extractRequest = file,
             message = "以后「${openTypeLabel(key)}」默认用 MyFileBox 解压 · 可在设置里修改"
@@ -974,7 +884,7 @@ internal fun AppViewModel.requestOpenWith(file: FileEntry) {
         if (state.prefs.openDefaults[openKeyOf(file)] == EXTRACT_TARGET) {
             if (canExtractLocally(file)) {
                 state = state.copy(
-                    fileSheet = null, preview = null, openWith = null,
+                    fileSheet = null, openWith = null,
                     openWithApps = emptyList(), openWithLoading = false,
                     extractRequest = file
                 )
@@ -989,14 +899,14 @@ internal fun AppViewModel.requestOpenWith(file: FileEntry) {
         val remembered = rememberedOpenPackage(file)
         if (remembered != null) {
             state = state.copy(
-                fileSheet = null, preview = null, openWith = null,
+                fileSheet = null, openWith = null,
                 openWithApps = emptyList(), openWithLoading = false
             )
             openWithPackage(file, remembered)
             return
         }
         state = state.copy(
-            fileSheet = null, preview = null, openWith = file,
+            fileSheet = null, openWith = file,
             openWithApps = emptyList(), openWithLoading = true
         )
         viewModelScope.launch {

@@ -74,9 +74,12 @@ fun ShareManagerScreen(state: MyFileBoxState, vm: AppViewModel) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             CircleBackButton(onClick = vm::closeShareManager)
-                            // 与传输 / 设置二级页一致：标题离箭头 12dp。
-                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                                Text("共享管理", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                            // 与传输 / 设置二级页一致：标题离箭头 8dp。
+                            // 间隔 11dp：与浏览页 / 二级页共用同一条标题竖线（14+40+11=65dp）。
+                            Column(Modifier.weight(1f).padding(start = 11.dp)) {
+                                // 「共享管理」→「共享」：底栏与侧栏里这一项本来就叫「共享」，
+                                // 标题再写「管理」是重复限定——页面内容本身就是管理链接。
+                                Text("共享", fontSize = 19.sp, fontWeight = FontWeight.Bold)
                             }
                             if (state.shareLinks.any { it.invalid }) {
                                 TextButton(onClick = { vm.clearInvalidShareLinks() }) {
@@ -84,21 +87,14 @@ fun ShareManagerScreen(state: MyFileBoxState, vm: AppViewModel) {
                                 }
                             }
                         }
-                        // 说明独占整行：与「回收」页同一口径，避免被右侧按钮挤成两行断句。
-                        // 与传输页副标题同款：单独一行、左起 20dp。
-                        Text(
-                            "群晖官方共享链接",
-                            fontSize = 13.sp,
-                            color = MutedText,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 2.dp)
-                        )
                     }
                 LazyColumn(
                     modifier = Modifier.weight(1f),
-                    // 标题固定后，首张卡片要留出与原来 item 间距一致的空白（3.9.16）。
-                    contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+                    // 左右 16dp：与浏览页 / 回收站 / 搜索页同一口径。
+                    // 之前只有上下，卡片直接贴到屏幕边缘，比其它列表明显更宽。
+                    contentPadding = PaddingValues(
+                        start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp
+                    ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                 when {
@@ -128,12 +124,7 @@ fun ShareManagerScreen(state: MyFileBoxState, vm: AppViewModel) {
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(top = 10.dp)
                             )
-                            Text(
-                                "在文件上点「共享」生成的链接会列在这里",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 4.dp)
-                            )
+                            // 不再挂第二行解释：标题已经说清「还没有共享链接」。
                         }
                     }
                     else -> {

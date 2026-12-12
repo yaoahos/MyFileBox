@@ -4,7 +4,6 @@ import android.app.Activity
 import android.media.MediaPlayer
 import android.widget.MediaController
 import android.widget.VideoView
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -201,12 +200,21 @@ fun MyFileBoxApp(viewModel: AppViewModel) {
     val homeTab = effectiveDefaultTab(state.prefs)
     // 首页筛选中不算「可退出的首页」：此时返回键要先清掉筛选（见 performBack），
     // 否则 canGoBack=false 会让系统直接退出到桌面，筛选条件还留着。
-    val homeFilterOn = state.nameFilter.isNotBlank() || state.extensionFilter.isNotBlank()
+    // 首页筛选只认 home* 那一套：浏览页的 nameFilter 与它作用域不同（见 State 里的说明）。
+    val homeFilterOn = state.homeNameFilter.isNotBlank() || state.homeExtensionFilter.isNotBlank()
+    // 搜索页的两个筛选（位置 / 后缀）同样是「可退出的一层」：返回时先清筛选，再关搜索页。
+    // 首页与浏览页现在各有一套筛选字段（home* / 浏览页那套），互不影响。
+    val searchFilterOn = state.search?.let { it.folder != "all" || it.ext.isNotBlank() } == true
     val atMainHome = state.screen == Screen.MAIN && state.browser == null && state.search == null &&
         !state.recycleOpen && !state.transferCenterOpen && state.transfer == null &&
-        state.fileSheet == null && state.preview == null && state.openWith == null &&
-        state.pendingDelete.isEmpty() && state.pendingDeleteConnection == null && !state.homeSelecting &&
-        !state.shareManagerOpen && !homeFilterOn
+        state.fileSheet == null && state.openWith == null &&
+        state.pendingDelete.isEmpty() && state.pendingDeleteConnection == null &&
+        // 任何选择态都不算「可退出的首页」：否则 canGoBack=false，系统会直接退出到桌面，
+        // 用户按返回想去掉勾选，结果应用被关掉了。
+        // 覆盖页（搜索 / 回收 / 传输）的选择态天然满足 `*Open == false` 这些排除条件中的
+        // 反向项，所以这里只需要显式挡首页自己那一份。
+        !state.homeSelecting && !homeFilterOn &&
+        !state.shareManagerOpen
     val exitToDesktop = atMainHome && !state.connectionEditing && state.tab == homeTab
     // 系统返回键与左边缘手势返回共用同一个动作，保证优先级完全一致、不会出现两种返回行为。
     // 分支顺序严格对齐 pageKeyOf：返回永远作用于「当前显示的页面」，绝不能被
@@ -216,8 +224,17 @@ fun MyFileBoxApp(viewModel: AppViewModel) {
     val performBack: () -> Unit = {
         when {
             // —— 浮在任何页面之上的弹层最先响应 ——
+            // 对话框（筛选 / 回收站筛选）排在所有页面层之前：它是一层可见的界面，
+            // 打开着的时候按返回必须**只关掉它**，不能连带把筛选清掉或退出页面。
+            // 早先它是页面内的局部 var，根状态看不见，返回会直接跳到下一层——
+            // 用户看到的就是「一步到位退到了首页」。
+            backDialogLayer(state.filterDialogOpen, state.recycleFilterDialogOpen) != BackDialogLayer.NONE ->
+                when (backDialogLayer(state.filterDialogOpen, state.recycleFilterDialogOpen)) {
+                    BackDialogLayer.FILTER -> viewModel.closeFilterDialog()
+                    BackDialogLayer.RECYCLE_FILTER -> viewModel.closeRecycleFilterDialog()
+                    BackDialogLayer.NONE -> Unit
+                }
             state.pendingDelete.isNotEmpty() || state.pendingDeleteConnection != null -> viewModel.cancelDelete()
-            state.preview != null -> viewModel.closePreview()
             state.openWith != null -> viewModel.closeOpenWith()
             state.transfer != null -> viewModel.closeTransfer()
             // —— 以下与 pageKeyOf 的判定顺序一致 ——
@@ -227,24 +244,76 @@ fun MyFileBoxApp(viewModel: AppViewModel) {
             state.screen != Screen.MAIN -> viewModel.closeScreen()
             // 覆盖页按「后打开的盖住先打开的」排序：传输最上，其次回收、共享、搜索。
             // 必须与 pageKeyOf 完全一致，否则第一次返回会去关下层那个看不见的页面。
+            //
+            // **每个页面内部一律按同一套层级响应**：
+            //   退出选择态 → 清筛选 / 退上一级目录 → 关闭页面。
+            //
+            // 判定只认「是否处于选择态」这一个标志，**与勾选数量无关**：
+            // 用户可能刚长按进入选择态、还没勾任何一项（数量 0），这时按返回也必须
+            // 先退出选择态，而不是直接退页面（原话：不管选择数量是不是 0，
+            // 返回时都是先退出选择状态）。
+            //
+            // 这套层级只在这里定义一次。页面内不再注册 BackHandler，左边缘侧滑也走
+            // 同一个 performBack（见 PageHost 的 edgeBack），因此按键 / 手势 /
+            // 预测式返回 / 左上角箭头四种入口的结果完全一致。
+            state.transferCenterOpen && state.transferSelecting -> viewModel.clearTransferSelection()
             state.transferCenterOpen -> viewModel.closeTransferCenter()
-            // 回收站多选态先退出选择，再关页面（清单 6）。
+            // 回收站选择态先退出选择，再考虑子目录、最后关页面。
             state.recycleOpen && state.recycleSelecting -> viewModel.clearRecycleSelection()
             // 群晖回收站钻进了 #recycle 子目录：返回先回上一层，与左上角箭头同一条路径。
             state.recycleOpen && state.recycleDir.isNotBlank() -> viewModel.backRecycleFolder()
             state.recycleOpen -> viewModel.closeRecycle()
             state.shareManagerOpen -> viewModel.closeShareManager()
-            state.search != null -> viewModel.closeSearch()
-            // 浏览页多选：与 BrowserScreen 内部的 BackHandler 对齐，先清多选再退页面。
-            state.browser != null && (state.selectionActive || state.selected.isNotEmpty()) -> viewModel.clearSelection()
+            // 搜索页：选择态 → 筛选（位置 / 后缀）→ 关页面，三层与浏览页一致。
+            //
+            // **但只在「当前显示的就是搜索页」时生效**（判据见 [searchPageVisible]）。
+            // 从搜索结果点进一个文件夹后，search 仍然留着（它是返回链的一站，
+            // 筛选条件都在里面，见 openSearchResult 的说明），此时页面是目录页，
+            // 返回必须先退目录、退到搜索页才开始处理搜索页自己的层级。
+            // 早先这里没有这层判定，返回会先把搜索页关掉、再拿一次返回才退目录，
+            // 顺序整个反了，而且筛选条件直接丢光。
+            state.search != null && searchPageVisible(
+                hasSearch = true,
+                drillPath = state.search.searchDrillPath,
+                hasBrowser = state.browser != null
+            ) && state.searchSelecting -> viewModel.clearSearchSelection()
+            state.search != null && searchPageVisible(
+                hasSearch = true,
+                drillPath = state.search.searchDrillPath,
+                hasBrowser = state.browser != null
+            ) && searchFilterOn -> viewModel.clearSearchFilters()
+            state.search != null && searchPageVisible(
+                hasSearch = true,
+                drillPath = state.search.searchDrillPath,
+                hasBrowser = state.browser != null
+            ) -> viewModel.closeSearch()
+            // 浏览页多选：先退选择态。判定走 [shouldExitSelectionOnBack]，**不看勾选数量**——
+            // 空选择也是选择态（长按刚进入、还没勾任何一项时按返回，也必须先退出选择）。
+            state.browser != null && shouldExitSelectionOnBack(state.selectionActive, state.selected.size) ->
+                viewModel.clearSelection()
+            // 浏览页筛选：先清筛选，再退上一层目录。过去这里直接走 backFromBrowser，
+            // 它在退层时会顺手把筛选清掉——用户想退的是筛选，结果位置也退了一层。
+            //
+            // **判据必须读当前浏览页自己的筛选，不能读首页的**。
+            // 首页与目录页现在各有一套字段（见 State 里 homeNameFilter 的说明），
+            // 这里若用 homeFilterOn：目录里设了筛选却是 false → 一次返回直接退目录
+            // （用户看到的就是「筛选生效后返回不按层级走」）；首页有筛选中又在目录里
+            // 按返回 → 反手把首页的筛选清了。
+            state.browser != null && backClearsBrowserFilter(
+                pageFilter = state.browser?.nameFilter.orEmpty(),
+                pageExt = state.browser?.extensionFilter.orEmpty()
+            ) -> viewModel.clearNameFilter()
             state.browser != null -> viewModel.backFromBrowser()
+            // 首页选择态：**必须排在筛选之前**。
+            //
+            // 早先这两条的顺序是「筛选 → 选择态」，于是在首页既选中了几项、又开着筛选时，
+            // 按一次返回会把筛选清掉而选择态原封不动——用户看到的是「返回没退出选择」。
+            // 用户要求的层级是「先退出选择，再清筛选」，选择态必须优先。
+            state.homeSelecting -> viewModel.clearHomeSelection()
             // 首页筛选中：返回先清筛选，而不是直接退出 / 回第一栏。
-            // 必须放在 browser 分支之后——浏览页自己的返回由 backFromBrowser 清筛选。
             state.screen == Screen.MAIN && homeFilterOn -> viewModel.clearNameFilter()
             // 编辑登录：没保存就返回时回到群晖文件首页，不退到桌面（清单 11）。
             state.connectionEditing -> viewModel.cancelConnectionEditing()
-            // 首页多选时返回键先退出选择态，不要直接退出应用。
-            state.homeSelecting -> viewModel.clearHomeSelection()
             state.screen == Screen.MAIN && state.screenStack.isNotEmpty() -> viewModel.closeScreen()
             // 其它栏首页：回有效默认启动页（设置里可改，不再固定回第一栏）。
             else -> viewModel.backToHomeTab()
@@ -256,6 +325,20 @@ fun MyFileBoxApp(viewModel: AppViewModel) {
     val pageSnapshots = remember { LinkedHashMap<String, MyFileBoxState>() }
     pageSnapshots[pageKey] = state
     while (pageSnapshots.size > 8) pageSnapshots.remove(pageSnapshots.keys.firstOrNull())
+
+    // 切页就收掉顶部那张圆角提示卡。
+    //
+    // 提示本来靠 noticeDurationMs 自动消失（约 3 秒），但它属于「上一个页面发生的事」：
+    // 用户在 A 页删了个文件、立刻进 B 页看别的，那张「已删除…」还会在 B 页顶上挂两秒，
+    // 说的却是一件跟当前页面无关的事。切页时主动清掉更符合「提示只属于它发生的页面」。
+    //
+    // 只清 message，不动 localTaskLabel / openingFile：
+    // - 本地任务条是**跨页持续**的进度（删 200 个文件时用户会切走再切回来），
+    //   切页把它抹掉等于进度消失；
+    // - 打开文件的进度条同理，它跟的是那次操作，不是页面。
+    LaunchedEffect(pageKey) {
+        if (state.message != null) viewModel.consumeMessage(state.message)
+    }
 
     // staticCompositionLocalOf 的 value 一变就重组全部读取点；每次组合都新建这个 lambda
     // 会让任意 state.copy 都重建所有 FileThumb。按 viewModel 记住实例即可。
@@ -291,10 +374,14 @@ fun MyFileBoxApp(viewModel: AppViewModel) {
                 // 宽度由 FixedBottomBar 内部收敛为居中胶囊，宽屏也不会拉成横贯色块；
                 // 切换底栏时只有选中态瞬时更新，这一整块区域始终原地不动；
                 // 进出非首页页面用极短的淡入淡出，避免底部出现空白闪一下。
+                //
+                // 时长用 FadeIn/FadeOut（180/150）而不是 Feedback（120）：
+                // 底栏显隐属于「状态入场/出场」，与顶部浮层同一语义。120ms 太快，
+                // 页面转场是 300ms，底栏在三分之一个转场里就消失，看起来像被切掉一块。
                 AnimatedVisibility(
                     visible = isHomePageKey(pageKey),
-                    enter = fadeIn(MotionTokens.Feedback),
-                    exit = fadeOut(MotionTokens.Feedback),
+                    enter = fadeIn(MotionTokens.FadeIn),
+                    exit = fadeOut(MotionTokens.FadeOut),
                     modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 ) {
                     FixedBottomBar(state, viewModel, state.tab)
@@ -381,9 +468,6 @@ fun MyFileBoxApp(viewModel: AppViewModel) {
                 },
                 dismissButton = { TextButton(onClick = viewModel::cancelDelete) { Text("取消") } }
             )
-        }
-        state.preview?.let { file ->
-            PreviewDialog(file) { viewModel.closePreview() }
         }
         state.detailFile?.let { file ->
             FileDetailDialog(file, vm = viewModel, onDismiss = viewModel::closeDetail)
@@ -739,188 +823,6 @@ private fun DetailRow(label: String, value: String, onClick: (() -> Unit)? = nul
             fontSize = 12.sp,
             modifier = Modifier.weight(1f).padding(start = 10.dp)
         )
-    }
-}
-
-private val textPreviewExt = setOf("txt", "md", "json", "xml", "csv", "log")
-
-/** core 中文档类枚举为 DOCUMENT；纯文本预览以扩展名白名单为准。 */
-private fun isTextFile(file: FileEntry): Boolean =
-    file.name.substringAfterLast('.', "").lowercase() in textPreviewExt
-
-@Composable
-private fun PreviewDialog(file: FileEntry, onClose: () -> Unit) {
-    val isLocalFile = remember(file.path) {
-        runCatching { File(file.path).isFile }.getOrDefault(false)
-    }
-    val textPreview = isLocalFile && isTextFile(file)
-    Dialog(onDismissRequest = onClose) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-        ) {
-            Column(Modifier.padding(18.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("文件预览", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    // 触控区放大到 48dp（图标本身仍是 18dp），避免误点空白。
-                    IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Outlined.Close, "关闭", modifier = Modifier.size(18.dp))
-                    }
-                }
-                if (textPreview) {
-                    TextPreview(file.path)
-                } else {
-                    val plate = if (file.kind == FileKind.VIDEO) Color(0xFF0E1116) else fileTint(file.kind).first
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(top = 12.dp)
-                            .size(220.dp)
-                            .background(plate, RoundedCornerShape(18.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        when {
-                            file.kind == FileKind.VIDEO -> AndroidView(
-                                factory = { ctx ->
-                                    VideoView(ctx).apply {
-                                        setVideoPath(file.path)
-                                        val controller = MediaController(ctx)
-                                        controller.setAnchorView(this)
-                                        setMediaController(controller)
-                                        setOnPreparedListener { it.isLooping = false; start() }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(18.dp))
-                            )
-                            file.kind == FileKind.AUDIO -> AudioPreview(file.path)
-                            file.kind == FileKind.IMAGE -> FileThumb(file, 220.dp)
-                            else -> Icon(
-                                fileIcon(file.kind),
-                                null,
-                                tint = fileTint(file.kind).second,
-                                modifier = Modifier.size(64.dp)
-                            )
-                        }
-                    }
-                }
-                Text(
-                    file.name,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 12.dp)
-                )
-                Text(
-                    "${file.sizeLabel} · ${file.timeLabel} · ${file.folder}",
-                    fontSize = 12.sp,
-                    color = MutedText,
-                    modifier = Modifier.padding(top = 3.dp)
-                )
-                if (!isLocalFile) {
-                    Text(
-                        "远程文件会先下载到本机缓存再预览。",
-                        fontSize = 12.sp, color = MutedText, modifier = Modifier.padding(top = 10.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TextPreview(path: String) {
-    var text by remember(path) { mutableStateOf<String?>(null) }
-    var failed by remember(path) { mutableStateOf(false) }
-    LaunchedEffect(path) {
-        val result = withContext(Dispatchers.IO) {
-            runCatching {
-                val buf = ByteArray(64 * 1024)
-                val len = File(path).inputStream().use { it.read(buf) }
-                if (len <= 0) "" else String(buf, 0, len, Charsets.UTF_8)
-            }.getOrNull()
-        }
-        if (result == null) {
-            failed = true
-        } else {
-            val lines = result.lines()
-            text = lines.take(400).joinToString("\n") +
-                if (lines.size > 400) "\n…（仅显示前 400 行）" else ""
-        }
-    }
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .padding(top = 12.dp)
-            .size(220.dp)
-            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(18.dp))
-            .padding(12.dp)
-    ) {
-        when {
-            failed -> Text(
-                "无法读取该文本文件",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.align(Alignment.Center)
-            )
-            text == null -> CircularProgressIndicator(
-                modifier = Modifier.size(24.dp).align(Alignment.Center),
-                strokeWidth = 2.dp
-            )
-            else -> Text(
-                text.orEmpty(),
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            )
-        }
-    }
-}
-
-@Composable
-private fun AudioPreview(path: String) {
-    var playing by remember(path) { mutableStateOf(true) }
-    val player = remember(path) { MediaPlayer() }
-    DisposableEffect(path) {
-        runCatching {
-            player.setDataSource(path)
-            player.prepare()
-            player.start()
-        }
-        onDispose { runCatching { player.release() } }
-    }
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(
-            Icons.Outlined.Audiotrack,
-            null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(52.dp)
-        )
-        IconButton(
-            onClick = {
-                runCatching {
-                    if (playing) player.pause() else player.start()
-                    playing = !playing
-                }
-            },
-            modifier = Modifier.padding(top = 8.dp)
-        ) {
-            if (playing) {
-                Text("暂停", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
-            } else {
-                Icon(
-                    Icons.Filled.PlayArrow,
-                    "播放",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(30.dp)
-                )
-            }
-        }
-        Text(if (playing) "正在播放" else "已暂停", fontSize = 12.sp, color = MutedText)
     }
 }
 

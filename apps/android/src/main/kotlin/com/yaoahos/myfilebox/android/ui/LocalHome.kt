@@ -3,7 +3,6 @@ package com.yaoahos.myfilebox.android.ui
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -35,7 +34,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.FilterList
-import androidx.compose.material.icons.outlined.Sort
 import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Android
@@ -85,11 +83,7 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material.icons.outlined.ArrowDownward
-import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -161,7 +155,7 @@ internal fun LocalHome(state: MyFileBoxState, vm: AppViewModel) {
     val sortedLocalFolders = derived.folders
     val sortedRootFiles = derived.rootItems
     // 筛选把所有东西都筛掉了：界面要讲清楚「是筛没了」而不是「什么都没有」。
-    val filterOn = state.nameFilter.isNotBlank() || state.extensionFilter.isNotBlank()
+    val filterOn = state.homeNameFilter.isNotBlank() || state.homeExtensionFilter.isNotBlank()
     val filteringHome = filterOn && sortedLocalFolders.isEmpty() && sortedRootFiles.isEmpty()
     // 网格列数在这里读一次，下面的 LazyColumn 内容 lambda 里好按行切块。
     val gridColumns = if (LocalConfiguration.current.screenWidthDp >= 600) 6 else 4
@@ -182,7 +176,12 @@ internal fun LocalHome(state: MyFileBoxState, vm: AppViewModel) {
         // 顶栏固定（3.9.16）：文件多、已经滑到底部时，不必先滑回顶部才能点搜索 / 更多。
         PageTitle(
             title = if (state.homeSelecting) "已选择 ${state.homeSelected.size} 项" else "本地文件",
-            subtitle = if (state.homeSelecting) SELECTING_HINT else null,
+            // 选择态不加副标题：标题已是「已选择 N 项」，右上角是全选图标。
+            subtitle = null,
+            // 选择态用二级页标题的字号（19sp）：这是状态提示，不是页面标题。
+            // 30sp 的页面标题字号放在「已选择 1 项」上比别处大一圈——
+            // 浏览页 / 回收站 / 搜索 / 传输都是 19sp。
+            compact = state.homeSelecting,
             trailing = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (state.homeSelecting) {
@@ -201,7 +200,7 @@ internal fun LocalHome(state: MyFileBoxState, vm: AppViewModel) {
                                 Modifier
                                     .size(40.dp)
                                     .pressScale(pasteInteraction)
-                                    .combinedClickable(
+                                    .hapticCombinedClickable(
                                         interactionSource = pasteInteraction,
                                         indication = null,
                                         onClick = vm::pasteToHome,
@@ -217,7 +216,14 @@ internal fun LocalHome(state: MyFileBoxState, vm: AppViewModel) {
                             }
                         }
                         // 传输只在「更多」里出现一次（清单 3），标题栏不再重复放按钮。
-                        HeaderIcon(Icons.Outlined.Search, "搜索") { vm.openSearch(FileContext.LOCAL) }
+                        //
+                        // 本地存储里一个条目都没有时不显示搜索：此时搜的是这台设备上的
+                        // 文件，没有任何文件时点进去只能看到空结果，属于死路。
+                        // 判定用「文件夹 + 根目录文件」，与列表实际能列出的内容同源——
+                        // 不能用 categoryCounts 求和（分类不含未识别的文件类型）。
+                        if (state.localFolders.isNotEmpty() || state.localFiles.isNotEmpty()) {
+                            HeaderIcon(Icons.Outlined.Search, "搜索") { vm.openSearch(FileContext.LOCAL) }
+                        }
                         HeaderOverflow(vm, showFilter = true)
                     }
                 }
@@ -226,12 +232,12 @@ internal fun LocalHome(state: MyFileBoxState, vm: AppViewModel) {
         LazyColumn(
             state = LocalPageListState.current,
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(bottom = BottomBarClearance)
+            contentPadding = PaddingValues(bottom = bottomBarClearance())
         ) {
             if (!state.localAccess) {
                 item { LocalAccessBanner(vm) }
             }
-            if (state.nameFilter.isNotBlank() || state.extensionFilter.isNotBlank()) {
+            if (state.homeNameFilter.isNotBlank() || state.homeExtensionFilter.isNotBlank()) {
                 item {
                     ActiveFilterBar(
                         vm,
@@ -333,6 +339,10 @@ internal fun HomeSelectionBar(state: MyFileBoxState, vm: AppViewModel, modifier:
             SelectionAction(Icons.Outlined.Delete, "删除", enabled = hasSelection, danger = true) { vm.deleteHomeSelection() },
             SelectionAction(Icons.Outlined.MoreHoriz, "更多", enabled = hasSelection) { showMore = true }
         ),
+        // 首页挂在 FixedBottomBar 内部，那一层已经做过
+        // navigationBarsPadding + 16dp + 12dp，组件不能再垫一次（会双重留白，
+        // 胶囊被顶高一截——截图里首页操作栏与其它页不一样就是这个）。
+        ownInsets = false,
         modifier = modifier
     )
     HomeSelectionMoreSheet(
@@ -498,12 +508,20 @@ internal fun SectionViewToggle(state: MyFileBoxState, vm: AppViewModel, key: Str
         else -> TabKey.NET
     }
     val grid = vm.viewMode(tab) == "grid"
-    // 与内部层级的切换按钮保持同一套样式：onSurface + 21dp。
-    IconButton(onClick = { vm.toggleView(tab) }) {
+    // 选择态下不给切视图：宫格↔列表会清空布局重排，勾选位置跟着跳。
+    val enabled = !state.homeSelecting
+    // 与内部层级的切换按钮保持同一套样式：onSurface + 21dp，
+    // 触控区统一 40dp（裸 IconButton 带 48dp 最小触控区，会把首页标题栏撑高）。
+    IconButton(
+        onClick = { vm.toggleView(tab) },
+        enabled = enabled,
+        modifier = Modifier.size(40.dp)
+    ) {
         Icon(
             if (grid) Icons.Outlined.ViewList else Icons.Outlined.GridView,
             contentDescription = if (grid) "切换为列表" else "切换为宫格",
-            tint = MaterialTheme.colorScheme.onSurface,
+            tint = if (enabled) MaterialTheme.colorScheme.onSurface
+            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
             modifier = Modifier.size(21.dp)
         )
     }
@@ -512,58 +530,21 @@ internal fun SectionViewToggle(state: MyFileBoxState, vm: AppViewModel, key: Str
 /** 首页排序按钮：点击在按钮下方展开排序菜单（不弹窗），可实时看排序变化。 */
 @Composable
 internal fun HomeSortButton(vm: AppViewModel, tabKey: String = "local") {
-    var show by remember { mutableStateOf(false) }
-    val sortKey = vm.sortKeyFor(tabKey)
-    val sortDir = vm.sortDirFor(tabKey)
-    Box {
-        IconButton(onClick = { show = true }) {
-            Icon(
-                Icons.Outlined.Sort,
-                "排序",
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(21.dp)
-            )
-        }
-        DropdownMenu(expanded = show, onDismissRequest = { show = false }) {
-            val items = buildList {
-                add("name" to "按名称")
-                add("time" to "按修改时间")
-                if (tabKey == "local") add("size" to "按文件大小")
-            }
-            items.forEach { (value, label) ->
-                val active = sortKey == value
-                DropdownMenuItem(
-                    text = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                label,
-                                fontSize = 14.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (active) {
-                                Icon(
-                                    if (sortDir == "asc") Icons.Outlined.ArrowUpward else Icons.Outlined.ArrowDownward,
-                                    if (sortDir == "asc") "升序" else "降序",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    },
-                    onClick = {
-                        if (active) {
-                            vm.setSort(value, if (sortDir == "asc") "desc" else "asc", tabKey)
-                        } else {
-                            vm.setSort(value, sortDir, tabKey)
-                        }
-                        show = false
-                    }
-                )
-            }
-        }
-    }
+    // 直接复用浏览页 / 搜索页 / 回收站那只 [SortMenuButton]，不再各写一套。
+    //
+    // 早先首页有自己的一份实现：图标、字号、升序降序的箭头都一样，但菜单项的
+    // 「点击当前已选项 = 翻转方向」逻辑与 SortMenuButton 略有出入，且尺寸要单独维护。
+    // 同一类操作在两处各有一份代码，改一处漏一处就是用户看到的「风格不统一」。
+    // 现在三端首页（本地 / 群晖 / 网络）与所有列表页共用同一个组件。
+    SortMenuButton(
+        sortKey = vm.sortKeyFor(tabKey),
+        sortDir = vm.sortDirFor(tabKey),
+        onPick = { key, dir -> vm.setSort(key, dir, tabKey) },
+        showSize = tabKey == "local",
+        // 首页选择态下同样不能换排序（三个端一致）。
+        // 不在这里传参而是读 vm.state：调用点分散在三个 Home，逐个接线容易漏掉一处。
+        enabled = !vm.state.homeSelecting
+    )
 }
 
 /** 首页新建 FAB（清单 5）：右下角悬浮，与文件夹页「新建或上传」同款风格。 */
@@ -657,11 +638,15 @@ private fun HomeCreateFab(vm: AppViewModel, modifier: Modifier = Modifier) {
 @Composable
 private fun MiniFileCard(file: FileEntry, onClick: () -> Unit) {
     val tint = fileTint(file.kind)
+    val interaction = remember { MutableInteractionSource() }
     Column(
         Modifier
             .clip(RoundedCornerShape(13.dp))
             .background(MaterialTheme.colorScheme.surface)
-            .clickable(onClick = onClick)
+            // 首页最近网格的小卡片同样要给按压反馈：只有缩放的话 80dp 上读不出来，
+            // 必须叠一层淡片（与文件夹页的网格磁贴同一套）。
+            .pressFeedback(interaction)
+            .hapticClickable(interactionSource = interaction, onClick = onClick)
             .padding(6.dp)
     ) {
         Box(
@@ -731,7 +716,14 @@ fun LazyListScope.recentGroupsItems(
                     .padding(horizontal = 20.dp, vertical = 3.dp)
                     .clip(RoundedCornerShape(20.dp))
                     .background(MaterialTheme.colorScheme.surface)
-                    .padding(vertical = 6.dp)
+                    // 卡片**不**再加竖直内边距：行内已经有 9dp，两者叠加会在整组
+                    // 最后一行下面留下一截 6+9dp 的空白（用户反馈的「首页最后多一段空白」）。
+                    // 列表模式靠行内留白撑出呼吸；网格模式由下面的 3dp 容器间距控制。
+                    //
+                    // 水平方向反而要留 6dp：行的选中底色是 12dp 圆角、卡片是 20dp，
+                    // 行贴到卡片边缘时会出现「圆角套圆角」的错位，选中态尤其明显。
+                    .padding(vertical = if (grid) 6.dp else 0.dp)
+                    .padding(horizontal = if (grid) 0.dp else 6.dp)
             ) {
                 Text(
                     label,

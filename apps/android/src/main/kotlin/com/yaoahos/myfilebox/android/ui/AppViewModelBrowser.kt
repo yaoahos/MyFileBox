@@ -119,7 +119,7 @@ internal fun AppViewModel.refreshLocal(pullToken: Int? = null) {
                 // 先把根目录一层铺上，深扫描完成后再整体替换：
                 // 否则文件多的设备上首页会空白几秒，看起来像「必须手动刷新」。
                 if (state.localFiles.isEmpty() && state.localFolders.isEmpty()) {
-                    val quick = withContext(Dispatchers.IO) { local.quickSnapshot() }
+                    val quick = withContext(Dispatchers.IO) { local.quickSnapshot(showHidden = state.prefs.showHiddenFiles) }
                     if (state.localFiles.isEmpty() && state.localFolders.isEmpty()) {
                         state = state.copy(
                             localFiles = quick.files,
@@ -132,7 +132,7 @@ internal fun AppViewModel.refreshLocal(pullToken: Int? = null) {
                         )
                     }
                 }
-                val snapshot = withContext(Dispatchers.IO) { local.snapshot() }
+                val snapshot = withContext(Dispatchers.IO) { local.snapshot(showHidden = state.prefs.showHiddenFiles) }
                 // 「最近」要在全盘结果上做时间窗、噪音名、缓存目录、备份副本判定
                 // （每项多次 lowercase + split + 正则）再排序。以前这段跑在主线程，
                 // 冷启动首帧会被它拖出上百毫秒——和扫描本身一样重，必须在 IO 里做完。
@@ -191,7 +191,7 @@ internal fun AppViewModel.refreshLocal(pullToken: Int? = null) {
                     // 表现就是「恢复了但原位置没刷新」。
                     val location = browser.location.ifBlank { snapshot.rootPath }
                     val fresh = withContext(Dispatchers.IO) {
-                        runCatching { local.list(location) }.getOrDefault(emptyList())
+                        runCatching { local.list(location, state.prefs.showHiddenFiles) }.getOrDefault(emptyList())
                     }
                     val current = state.browser
                     if (current != null && current.ctx == FileContext.LOCAL &&
@@ -231,8 +231,8 @@ internal fun AppViewModel.homeDerived(): HomeDerived {
             favorites = s.localFavorites,
             prefs = s.prefs,
             rootPath = rootPath,
-            nameFilter = s.nameFilter,
-            extensionFilter = s.extensionFilter
+            nameFilter = s.homeNameFilter,
+            extensionFilter = s.homeExtensionFilter
         ) {
             // 根目录直属文件：只比一次父路径，比按名称匹配便宜得多。
             val rootFiles = s.localFiles.filter {
@@ -241,10 +241,10 @@ internal fun AppViewModel.homeDerived(): HomeDerived {
             HomeDerived(
                 rootFiles = rootFiles,
                 folders = sortedFolders(s.localFolders).filter {
-                    itemMatchesFilter(it.name, true, s.nameFilter, s.extensionFilter)
+                    itemMatchesFilter(it.name, true, s.homeNameFilter, s.homeExtensionFilter)
                 },
                 rootItems = sortFiles(rootFiles).filter {
-                    itemMatchesFilter(it.name, it.kind == FileKind.FOLDER, s.nameFilter, s.extensionFilter)
+                    itemMatchesFilter(it.name, it.kind == FileKind.FOLDER, s.homeNameFilter, s.homeExtensionFilter)
                 },
                 byKind = s.localFiles.groupBy { it.kind },
                 favorites = favoriteFiles(FileContext.LOCAL)
@@ -261,7 +261,7 @@ internal fun AppViewModel.refreshRecent() {
         viewModelScope.launch {
             val since = System.currentTimeMillis() - RecentPolicy.WINDOW_MS
             val fast = withContext(Dispatchers.IO) {
-                runCatching { local.recentFromMediaStore(since) }.getOrDefault(emptyList())
+                runCatching { local.recentFromMediaStore(since, showHidden = state.prefs.showHiddenFiles) }.getOrDefault(emptyList())
             }
             if (fast.isEmpty() && recentFast.isEmpty()) return@launch
             recentFast = fast
@@ -295,15 +295,58 @@ internal fun AppViewModel.setHideRecentCache(on: Boolean) {
     }
 
 
+    /**
+     * 设置项：显示隐藏文件 / 文件夹（`.` 开头的项）。
+     *
+     * 必须**重扫**而不是就地过滤：隐藏项要么在遍历层就被跳过、要么压根没 stat 过，
+     * 只在前端补一层过滤改不了「列表里根本没有」这件事。这里清掉现有快照再扫一次，
+     * 让首页分类、文件夹卡、最近、搜索结果都换到新口径上。
+     *
+     * 顺带清空搜索结果：结果里是否含隐藏项取决于开关，留着旧结果会自相矛盾。
+     */
+internal fun AppViewModel.setShowHiddenFiles(on: Boolean) {
+        if (state.prefs.showHiddenFiles == on) return
+        state = state.copy(
+            prefs = state.prefs.copy(showHiddenFiles = on),
+            localFiles = emptyList(),
+            localFolders = emptyList(),
+            recentFiles = emptyList(),
+            categoryCounts = emptyMap(),
+            // 搜索结果与隐藏开关同源，一起失效。
+            localSearchResults = emptyList(),
+            localSearchCoverage = null
+            // 不弹「已显示/已隐藏隐藏文件」的顶部提示：
+            // 开关本体就在眼前、状态一眼可见，提示纯属噪声；其它设置项（隐藏备份副本、
+            // 隐藏应用缓存）也都不弹提示，这里必须一致。
+        )
+        persist()
+        // 重新预热「最近」的 MediaStore 快路径：它自己也按隐藏段过滤，必须跟着开关变。
+        recentFast = emptyList()
+        viewModelScope.launch {
+            val since = System.currentTimeMillis() - RecentPolicy.WINDOW_MS
+            recentFast = withContext(Dispatchers.IO) {
+                local.recentFromMediaStore(since, showHidden = on)
+            }
+        }
+        // 深扫走 refreshLocal（它会先铺一层快速快照，避免首页空白几秒）。
+        refreshLocal()
+        if (state.search?.ctx == FileContext.LOCAL) runLocalSearch()
+    }
+
+
     /** 按当前两个开关重算「最近」；合并规则遍历全盘，一律在 IO 线程完成。 */
 internal fun AppViewModel.recomputeRecentAsync() {
         viewModelScope.launch {
             val files = state.localFiles
             val hideBackups = state.hideRecentBackups
             val hideCache = state.hideRecentCache
+            val showHidden = state.prefs.showHiddenFiles
             val fast = recentFast
             val merged = withContext(Dispatchers.IO) {
-                RecentPolicy.merge(fast, files, System.currentTimeMillis(), hideBackups, hideCache)
+                RecentPolicy.merge(
+                    fast, files, System.currentTimeMillis(),
+                    hideBackups, hideCache, showHidden
+                )
             }
             state = state.copy(recentFiles = merged)
         }
@@ -339,7 +382,6 @@ internal fun AppViewModel.openLocalCategory(title: String, items: List<FileEntry
             selected = emptySet(), selectionActive = false,
             // 分类页绕过 pushBrowser，筛选词要在这里手工清：否则从目录带着「jpg」进「图片」
             // 分类，会看到一屏空（分类页的 items 已经是筛过一遍的结果，再筛一次多半为空）。
-            nameFilter = "", extensionFilter = "",
             // 分类页绕过 pushBrowser，必须显式标为「进入」，否则动画方向沿用上一次返回。
             navDir = 1
         )
@@ -408,7 +450,7 @@ internal fun AppViewModel.openLocalFolderPath(path: String, title: String) {
         pushBrowser(next, if (fromVirtual && origin != null) stackForJumpFromVirtual(origin, next) else null)
         state = state.copy(loading = true)
         viewModelScope.launch {
-            val items = withContext(Dispatchers.IO) { local.list(path) }
+            val items = withContext(Dispatchers.IO) { local.list(path, state.prefs.showHiddenFiles) }
             if (state.browser?.location == path) {
                 state = state.copy(
                     loading = false,
@@ -458,7 +500,10 @@ internal fun AppViewModel.warmConnections() {
 internal fun AppViewModel.refreshSyno(skipRecovery: Boolean = false, retried: Boolean = false) {
         val session = state.session ?: return
         if (session.sid.isBlank()) return
-        // 共享列表即将被替换，旧搜索索引作废（清单 11：下次搜索重建一次）。
+        // 共享列表即将被替换，旧搜索索引不再可靠 —— 但**不要直接扔掉**。
+        // 索引已落盘（SearchIndexCache），扔掉之后要等用户再进一次搜索页才重建，
+        // 期间搜索是空的。这里改为：清内存，下次进搜索页时由快照立刻顶上并后台重建，
+        // 用户几乎感知不到。代价只是「可能多一次后台遍历」，换来「刷新不影响搜索」。
         if (state.searchIndexSyno.isNotEmpty()) state = state.copy(searchIndexSyno = emptyList())
         viewModelScope.launch {
             state = state.copy(loading = true)
@@ -894,8 +939,16 @@ internal fun AppViewModel.pushBrowser(next: BrowserState, stackOverride: List<Br
         }
         // 同一个页面在历史里只留一份：反复「目录 → 收藏 → 目录」时，旧的那一层
         // 不能和新的一起摞着——否则返回要按十几次才回得到首页。
+        //
+        // **但「从搜索结果钻进来的临时来源页」绝不能入栈**：它不在真实路径上，
+        // 压进去以后按返回会落到它（表现为退到一个不相干的上级目录），
+        // 而不是回到搜索结果页。跳过它，栈从空开始，返回直接回搜索页。
         val base = stackOverride
-            ?: if (current != null) state.browserStack + current else state.browserStack
+            ?: when {
+                current == null -> state.browserStack
+                current.fromSearchResult -> state.browserStack
+                else -> state.browserStack + current
+            }
         val stack = parentStackFor(base, next)
         // 跳进一串补出来的层级时，把整条 pageKey 链交给转场宿主重建页面栈。
         // 少了这一步，返回父级时那个 key 从没进过栈，会被判成「前进」——画面从右边进，
@@ -903,12 +956,17 @@ internal fun AppViewModel.pushBrowser(next: BrowserState, stackOverride: List<Br
         val chain = if (stackOverride != null) jumpPageChain(tab, stack, next) else null
         // 进目录是用户导航：进行中的「定位目标文件夹」要作废。
         state = state.copy(
-            browser = next.copy(grid = viewMode(tab) == "grid"),
+            // **新进入的这一页筛选为空。** 上一处的筛选存在它自己的
+            // BrowserState 里（栈里那份），不会被这里覆盖；回到那一页时
+            // 字段自然跟着页面回来。所以这里只需保证「新页干净」，
+            // 不必再去清全局字段——那正是把首页筛选一起清掉的旧做法。
+            browser = next.copy(
+                grid = viewMode(tab) == "grid",
+                nameFilter = "",
+                extensionFilter = ""
+            ),
             browserStack = stack,
             selected = emptySet(), selectionActive = false,
-            // 进入新目录意味着换了「当前位置」，上一处的筛选词不能跟过来。
-            nameFilter = "",
-            extensionFilter = "",
             navDir = 1,
             // 链只在本次跳转用一次，宿主消费后清空；普通入栈顺手把残留清掉。
             pendingPageChain = chain.orEmpty()
@@ -1038,7 +1096,6 @@ internal fun AppViewModel.backFromBrowser() {
                 selected = emptySet(), selectionActive = false,
                 // 回到上一页 = 换了一个位置，上一页的筛选词不能跟过来。
                 // 不清理的话返回后列表还是被筛过的，用户会以为文件丢了。
-                nameFilter = "", extensionFilter = "",
                 navDir = -1
             )
             // 传输记录跳转时上层目录是按路径摊出来的（items 为空）：回到这一层补一次加载，
@@ -1052,9 +1109,15 @@ internal fun AppViewModel.backFromBrowser() {
                 }
             }
         } else {
+            // **栈退空了：把「正在钻搜索结果的目录」这个开关关掉。**
+            //
+            // 关掉之后 `pageKeyOf` 才会回落到搜索页（search 还留着，关键词与
+            // 位置 / 后缀筛选原样在），用户按一次返回就回到刚才那份结果列表。
+            // 不清这个标记的话，browser 已经为 null 但页面仍被当成目录页，
+            // 会退到一个空白页上。
             state = state.copy(
                 browser = null, selected = emptySet(), selectionActive = false,
-                nameFilter = "", extensionFilter = "",
+                search = state.search?.copy(searchDrillPath = ""),
                 navDir = -1
             )
         }
@@ -1077,7 +1140,6 @@ internal fun AppViewModel.jumpToCrumb(index: Int) {
             browserStack = trail.take(index),
             selected = emptySet(), selectionActive = false,
             // 面包屑跳层同样是换位置，筛选条件不能跨层沿用。
-            nameFilter = "", extensionFilter = "",
             // 面包屑往根走 = 返回动画，往深走 = 前进动画。
             navDir = if (index >= trail.size - 1) 1 else -1
         )
@@ -1611,11 +1673,35 @@ internal fun AppViewModel.favoriteKeysOf(file: FileEntry): Set<String> = setOf(
 )
 
 
+/**
+ * 这个条目属于群晖还是本地。
+ *
+ * **不能用 `browser.ctx` 判断。** 收藏页是本地与群晖混合的列表（两个来源合并显示），
+ * 同一页里 `browser.ctx` 只能代表其中一个：从群晖 tab 进收藏页、再看本地条目，
+ * 或者反过来，都会判错。判错的后果是「收藏星标时有时无」——本地条目按群晖口径
+ * 去查服务器收藏列表（永远查不到），群晖条目按本地口径去查本地 key（同样查不到）。
+ *
+ * 路径归属是稳定判据：本地条目的绝对路径一定在 `localRoot` 之下；
+ * 群晖条目以共享名开头（`/photo/...`）。网络位置不提供收藏，收藏页里不会出现。
+ */
+internal fun AppViewModel.isSynoEntry(file: FileEntry): Boolean {
+        val path = file.path.trimEnd('/')
+        if (path.isBlank()) return state.browser?.ctx == FileContext.SYNO
+        val localRoot = state.localRoot.trimEnd('/')
+        if (localRoot.isNotBlank() && path.startsWith(localRoot)) return false
+        return true
+    }
+
+
 internal fun AppViewModel.isFavorite(file: FileEntry): Boolean {
         val key = favoriteKey(file)
         if (key in state.prefs.favorites) return true
-        val synoCtx = state.browser?.ctx == FileContext.SYNO ||
-            (state.browser == null && state.tab == TabKey.SYNO)
+        // 归属按路径判断，不按当前页面：收藏页里两种来源混排（见 isSynoEntry 说明）。
+        val synoCtx = if (file.path.isBlank()) {
+            state.browser?.ctx == FileContext.SYNO || (state.browser == null && state.tab == TabKey.SYNO)
+        } else {
+            isSynoEntry(file)
+        }
         // 本地文件夹还有 `folder:` 前缀这条写法（首页文件夹卡片用的），两套都要认，
         // 否则同一只文件夹在这里显示「已收藏」、在首页卡片上还算「未收藏」。
         if (!synoCtx && file.isFolder && "folder:${file.path.trimEnd('/')}" in state.prefs.favorites) {
@@ -1865,15 +1951,43 @@ internal fun AppViewModel.currentSortTab(): String = when (state.browser?.ctx) {
  * 自然比较在内部逐字符扫描，不产生临时字符串，也就不需要像以前那样预先把名字
  * lowercase 成数组——1752 张图片的分类页这点开销可以忽略。
  *
- * 文件夹恒在文件前面，`dir` 只翻转同一类内部的值顺序（保持原有口径）。
+ * 默认「文件夹恒在文件前面」，`dir` 只翻转同一类内部的值顺序。
+ *
+ * [foldersFirst] 设为 false 时目录与文件**平等排序**，这是搜索结果的专用口径：
+ * 搜索要的是「找到的内容」，目录前置会把真正的命中压到列表下半屏。
+ * 更麻烦的是服务端搜索是**分批到达**的：目录往往先被 NAS 扫到、文件后被扫到，
+ * 若目录恒前置，每追加一批文件都只能排到所有目录之后——用户看到的就是
+ * 「先出来文件夹，后面十秒才出来文件」（原话）。平等排序后，文件一到达就插进
+ * 它该在的位置（默认按修改时间倒序，最近的文件就在前面）。
  */
-internal fun AppViewModel.sortFiles(items: List<FileEntry>, key: String = sortKeyFor(currentSortTab()), dir: String = sortDirFor(currentSortTab())): List<FileEntry> {
+internal fun AppViewModel.sortFiles(
+    items: List<FileEntry>,
+    key: String = sortKeyFor(currentSortTab()),
+    dir: String = sortDirFor(currentSortTab()),
+    foldersFirst: Boolean = true
+): List<FileEntry> = sortEntryList(items, key, dir, foldersFirst)
+
+
+/**
+ * [sortFiles] 的纯函数主体。
+ *
+ * 抽出来是为了能直接单测「目录是否前置」这条口径——它是搜索结果分批到达时
+ * 「先出文件夹、后出文件」的直接成因，必须被测试锁住，而不是靠读代码保证。
+ */
+internal fun sortEntryList(
+    items: List<FileEntry>,
+    key: String,
+    dir: String,
+    foldersFirst: Boolean = true
+): List<FileEntry> {
         if (items.size < 2) return items
         val asc = dir == "asc"
         val order = items.indices.sortedWith { a, b ->
-            val folderA = items[a].isFolder
-            val folderB = items[b].isFolder
-            if (folderA != folderB) return@sortedWith if (folderA) -1 else 1
+            if (foldersFirst) {
+                val folderA = items[a].isFolder
+                val folderB = items[b].isFolder
+                if (folderA != folderB) return@sortedWith if (folderA) -1 else 1
+            }
             val cmp = when (key) {
                 "name" -> compareNatural(items[a].name, items[b].name)
                 "size" -> items[a].sizeBytes.compareTo(items[b].sizeBytes)

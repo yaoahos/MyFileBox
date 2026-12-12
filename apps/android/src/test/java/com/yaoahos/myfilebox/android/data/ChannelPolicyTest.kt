@@ -42,11 +42,39 @@ class ChannelPolicyTest {
     }
 
     @Test
-    fun `relay endpoint never forces a repair`() {
-        // 中继地址跨网络可达：直接请求即可，先重解析等于每次切网白等十几秒。
+    fun `relay endpoint upgrades whenever back on lan`() {
+        // 中继地址跨网络可达，不在局域网时不该拦（先重解析等于每次切网白等十几秒）。
         val relay = "https://example.cn6.quickconnect.cn"
-        assertFalse(needsChannelRepair(relay, onLanTransport = false))
-        assertFalse(needsChannelRepair(relay, onLanTransport = true))
+        assertTrue(isQuickConnectRelay(relay))
+        assertFalse(needsChannelRepair(relay, onLanTransport = false, relay = true))
+
+        // 回到局域网 → 该升级成 LAN 直连。
+        //
+        // **这里不再要求 `relayUpgradePending`。** 旧判据是「每次联网只给一次机会」，
+        // 切网瞬间新网络常常还没就绪，第一次解析失败就把机会用掉了，
+        // 之后所有下载 / 阅读都永久留在中继——这就是
+        // 「数据网登录 → 回家切 WiFi → 下载还走数据网中继」的根因。
+        assertTrue(needsChannelRepair(relay, onLanTransport = true, relay = true))
+
+        // 失败后的冷却期内先按中继用着，不阻塞请求、也不反复白等解析。
+        assertFalse(
+            needsChannelRepair(
+                relay,
+                onLanTransport = true,
+                relay = true,
+                relayUpgradeCoolingDown = true
+            )
+        )
+    }
+
+    @Test
+    fun `only quickconnect hosts count as relay`() {
+        assertTrue(isQuickConnectRelay("https://abc.cn6.quickconnect.cn"))
+        assertTrue(isQuickConnectRelay("https://abc.quickconnect.to"))
+        assertTrue(isQuickConnectRelay("https://abc.quickconnect.com"))
+        assertFalse(isQuickConnectRelay("https://nas.example.com:5001"))
+        assertFalse(isQuickConnectRelay("https://192.168.1.10:5001"))
+        assertFalse(isQuickConnectRelay(""))
     }
 
     @Test

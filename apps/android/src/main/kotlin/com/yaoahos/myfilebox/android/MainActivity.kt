@@ -24,7 +24,28 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // 两条边都要求真透明。
+        //
+        // `enableEdgeToEdge()` 默认给系统栏配的是「auto」样式：浅色主题下三键导航栏
+        // 会加一层**半透明白色 scrim**（官方叫 protection scrim，防透明栏看不清）。
+        // 真机上那条白带就在悬浮胶囊正下方、与屏幕等宽，看起来像「底栏下面还压着
+        // 旧版的一条底栏」——用户报的就是这个。这里显式把两种模式的 scrim 都设成透明。
+        enableEdgeToEdge(
+            statusBarStyle = androidx.activity.SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = androidx.activity.SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        )
+        // 光设成透明还不够：Android 10+ 有「导航栏对比度保护」，系统会在透明导航栏
+        // 底下再补一层 scrim。关掉它，底部才是真正的页面背景。
+        // 这个属性是 API 29 才有的，低版本没有那条 scrim，也就不需要处理。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { window.isNavigationBarContrastEnforced = false }
+        }
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {

@@ -1,6 +1,8 @@
 package com.yaoahos.myfilebox.android.ui
 
 import com.yaoahos.myfilebox.core.MODULE_LABEL_LOCAL
+import com.yaoahos.myfilebox.core.MODULE_LABEL_NET
+import com.yaoahos.myfilebox.core.MODULE_LABEL_SYNO
 import com.yaoahos.myfilebox.core.displayLeaf
 
 import androidx.compose.foundation.background
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -86,49 +89,65 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
     var pendingFolder by remember { mutableStateOf("") }
     var pendingLabel by remember { mutableStateOf("") }
 
-    // Keep typing at 60fps: wait for a short pause before filtering the pool.
-    var debouncedQuery by remember { mutableStateOf(search.query) }
-    LaunchedEffect(search.query) {
-        kotlinx.coroutines.delay(160)
-        debouncedQuery = search.query
-    }
-    val effectiveSearch = search.copy(query = debouncedQuery)
     // key 必须与 searchResults 实际读取的字段一一对应：
-    //   localFiles / localFolders / shares / searchIndexSyno / searchIndexNet / connections。
-    // 之前这里挂的是 state.netFiles，而过滤用的是 searchIndexNet——索引异步加载完成时
-    // netFiles 并不变，于是「边输入边等索引」这种情况下列表一直不刷新，得再改一个字才出来。
-    // searchIndexSyno 之前完全没在 key 里，群晖索引同理。
+    //   submittedQuery / localSearchResults / searchIndexSyno / searchIndexNet / connections。
+    // 以前这里挂的是 localFiles（首页全盘快照）与 netFiles，而过滤读的是别的字段，
+    // 结果异步回来时 key 不变，列表就一直不刷新，得再敲一个字才出来。
+    //
+    // 现在挂 `submittedQuery`（已提交的关键词）而不是输入框的草稿：
+    // 打字期间 key 不变 → 结果表不重算 → 不会出现「没点搜索结果却变了」。
     val results = remember(
-        debouncedQuery,
+        search.submittedQuery,
         search.folder,
         search.ext,
         search.ctx,
-        state.localFiles,
-        state.localFolders,
+        state.localSearchResults,
         state.shares,
         state.searchIndexSyno,
         state.searchIndexNet,
         state.connections
     ) {
-        vm.searchResults(effectiveSearch)
+        vm.searchResults(search)
     }
-    val searching = search.query != debouncedQuery
+    // busy 只看**真实在跑的任务**：
+    // - localSearchRunning：本地磁盘遍历；
+    // - searchIndexing：群晖服务端搜索 / 网络索引（同一个标记）。
+    //
+    // 不再把「输入与 debounce 后的值不同」算作搜索中：现在搜索由按钮显式发起，
+    // 用户打字期间什么都没在跑——旧判定会让界面在每次击键后转圈 160ms，
+    // 又和「建立索引」的文案叠在一起，看起来像「同时在做两件事」。
+    val busy = state.localSearchRunning || state.searchIndexing
     val folderLabel = search.folderLabel.ifBlank { "所有位置" }
     // 搜索结果排序：默认按修改时间倒序（最近动过的先看到），可切名称 / 大小。
     var sortKey by remember { mutableStateOf("time") }
     var sortDir by remember { mutableStateOf("desc") }
-    val ordered = remember(results, sortKey, sortDir) { vm.sortFiles(results, sortKey, sortDir) }
+    // **搜索结果不把目录前置**（foldersFirst = false）：目录平等到文件里按字段排。
+    //
+    // 服务端搜索是分批到达的，NAS 往往先扫到目录、后扫到文件；目录恒前置的话，
+    // 每一批文件都只能追加在所有目录之后，看起来就是「先出文件夹，
+    // 十秒后才出文件」。平等排序后文件一到就落到它该在的位置。
+    val ordered = remember(results, sortKey, sortDir) {
+        vm.sortFiles(results, sortKey, sortDir, foldersFirst = false)
+    }
     // 多选：结果不在 browser.items 里，勾选单独存在 state.searchSelected（键 = 路径 + 名称）。
     val selecting = state.searchSelecting
     val allSelected = ordered.isNotEmpty() &&
         state.searchSelected.containsAll(ordered.map { vm.searchKeyOf(it) })
     var showMore by remember { mutableStateOf(false) }
-    BackHandler(enabled = selecting) { vm.clearSearchSelection() }
+    // **页面本体不注册 BackHandler**：系统返回与左边缘侧滑统一走 AppRoot 的 performBack，
+    // 层级只在那一处定义（选择态 → 筛选 → 关页面）。见 BrowserScreen 同类注释。
+    // 唯一的例外是下面「选择搜索位置」对话框内部的层级返回——它属于对话框自己的作用域。
+    val searchFilterOn = search.folder != "all" || search.ext.isNotBlank()
+    // 回车提交后收键盘（见下面 keyboardActions 的注释）。
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
 
-    // 与其它文件列表页统一：整页下拉刷新（重算搜索结果）。
+    // 与其它文件列表页统一：整页下拉刷新。
+    // 搜索页的下拉语义不是「重拉当前目录」，而是「重算搜索结果」：本地重新遍历一遍，
+    // 远端强制重建索引——这正是用户遇到「新增的文件搜不到」时该有的动作。
+    // 旧实现挂的是 vm::refresh（重拉首页数据），对搜索结果没有任何影响。
     AppPullToRefreshBox(
         isRefreshing = state.refreshing,
-        onRefresh = vm::refresh,
+        onRefresh = vm::rebuildSearchIndex,
         modifier = Modifier.fillMaxSize()
     ) {
     Column(
@@ -149,23 +168,61 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
                 label = if (selecting) "退出选择" else "返回",
                 icon = if (selecting) Icons.Outlined.Close else Icons.Outlined.ArrowBack
             )
-            if (selecting) {
-                // 选择态：顶栏换成标题 + 全选，搜索框先让位（继续输入没有意义）。
-                Column(Modifier.weight(1f).padding(start = 11.dp)) {
+            // **输入框在选择态也保留**（只读），不再被「已选择 N 项」替换。
+            //
+            // 替换的代价有三样：这一行高度在 56 / 40 之间跳、下面的位置与后缀筛选
+            // 整行消失、用户刚看的位置信息被抹掉。用户明确要求「选择时能不消失就不消失」，
+            // 所以选择态只把输入框设为不可编辑，其余保持原样。
+            //
+            // 右侧的「搜索」文字按钮已移除，输入框直接撑满到右上角操作区之前：
+            // 一个 12sp 的文字按钮固定占掉约 56dp 宽度，而回车（ImeAction.Search）
+            // 已经能提交，多这个按钮只是把输入区挤窄（用户原话：取消搜索框右侧的
+            // 搜索按钮，空出来的位置拉长搜索框填补，改为回车搜索）。
+            OutlinedTextField(
+                value = search.query,
+                onValueChange = vm::updateSearchQuery,
+                enabled = !selecting,
+                modifier = Modifier.weight(1f).padding(start = 8.dp).imePadding(),
+                placeholder = {
                     Text(
-                        "已选择 ${state.searchSelected.size} 项",
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        when (search.ctx) {
+                            FileContext.LOCAL -> "搜索本地文件"
+                            FileContext.SYNO -> "搜索群晖文件"
+                            FileContext.NET -> "搜索网络文件"
+                        },
+                        fontSize = 12.sp
                     )
-                    Text(
-                        SELECTING_HINT,
-                        fontSize = 12.sp,
-                        color = MutedText,
-                        maxLines = 1
-                    )
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = dialogFieldColors(),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Search
+                ),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                    onSearch = {
+                        // 回车是唯一的手动提交入口，键盘要一起收掉：
+                        // 不收的话结果列表被键盘压掉半屏，用户会以为「回车没搜」。
+                        vm.submitSearch()
+                        keyboard?.hide()
+                    }
+                ),
+                leadingIcon = { Icon(Icons.Outlined.Search, null, modifier = Modifier.size(17.dp)) },
+                trailingIcon = {
+                    if (search.query.isNotEmpty() && !selecting) {
+                        IconButton(onClick = { vm.updateSearchQuery("") }, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Outlined.Close, "清除", modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
+            )
+            // 选择态下这里换成「全选」，替换掉「更多」——与浏览页 / 回收站 / 传输页
+            // 的右上角行为一致：普通态是页面级操作（更多），选择态只留全选一个入口。
+            //
+            // 早先全选占的是「搜索」按钮的位置、而「更多」仍然并排在右侧：
+            // 于是搜索页在选择态有**两个**右上角图标，其它页只有一个，风格不统一。
+            // 现在两个分支都只占一个 40dp 位置，切换时这一行逐像素不动。
+            if (selecting) {
                 SelectionSelectAllButton(
                     allSelected = allSelected,
                     onClick = {
@@ -173,44 +230,22 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
                     }
                 )
             } else {
-                OutlinedTextField(
-                    value = search.query,
-                    onValueChange = vm::setSearchQuery,
-                    modifier = Modifier.weight(1f).padding(start = 8.dp).imePadding(),
-                    placeholder = {
-                        Text(
-                            when (search.ctx) {
-                                FileContext.LOCAL -> "搜索本地文件"
-                                FileContext.SYNO -> "搜索群晖文件"
-                                FileContext.NET -> "搜索网络文件"
-                            },
-                            fontSize = 12.sp
-                        )
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = dialogFieldColors(),
-                    leadingIcon = { Icon(Icons.Outlined.Search, null, modifier = Modifier.size(17.dp)) },
-                    trailingIcon = {
-                        if (search.query.isNotEmpty()) {
-                            IconButton(onClick = { vm.setSearchQuery("") }, modifier = Modifier.size(30.dp)) {
-                                Icon(Icons.Outlined.Close, "清除", modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    }
-                )
-                TextButton(onClick = vm::closeSearch) { Text("取消", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                 HeaderOverflow(vm, search.ctx)
             }
         }
 
-        // 选择态不显示位置 / 后缀两个筛选：改它们会清空勾选，用户会莫名其妙丢选择。
-        if (!selecting) Row(
+        // 位置 / 后缀**两态都显示**，选择态只置灰不可点。
+        //
+        // 之前选择态整行隐藏：它会清空勾选没错，但代价是页面上少一整行，
+        // 进入/退出选择时下面的结果列表跟着上下跳。现在改成禁用，
+        // 既不会误改筛选，也不会有任何位移。
+        Row(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             FilterChip(
                 selected = search.folder != "all",
+                enabled = !selecting,
                 onClick = {
                     pickerCurrent = null
                     pickerStack = emptyList()
@@ -223,6 +258,7 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
             )
             FilterChip(
                 selected = search.ext.isNotBlank(),
+                enabled = !selecting,
                 onClick = { extText = search.ext; extDialog = true },
                 label = {
                     val extChips = search.ext.split(',', '，', ' ')
@@ -252,29 +288,59 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
                         sortDir = if (k == "name") "asc" else "desc"
                     }
                 },
-                showSize = true
+                showSize = true,
+                // 选择态下不换排序：勾到一半重排会让勾选位置跳走。
+                enabled = !selecting
             )
         }
 
-        if (state.searchIndexing) {
-            Row(
+        // 结果计数：一句话，不再附「位置 / 后缀 / 已扫多少项」这些覆盖范围说明。
+        // 位置与后缀本来就以筛选 chip 的形式摆在上面，再复述一遍只是噪音
+        //（用户原话：去掉搜索页的各种操作提示）。诊断块同样去掉——
+        // 那是排查期的手段，参数问题修完后只剩噪音。
+        when {
+            // 选择态在这一行报选中数：替换的是一行 12sp 纯文字，高度不变，
+            // 所以「已选择 N 项」有地方显示，又不占用顶栏、不引起跳动。
+            selecting -> Text(
+                "已选择 ${state.searchSelected.size} 项",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp)
+            )
+            // 有结果、但服务端还在搜：进度与结果**同时**说明。
+            //
+            // 只报「正在由群晖搜索…」会把已经能看到的结果否掉；只报「找到 N 个」
+            // 又等于宣布搜索完成，而后面还会有批次追加进来——这正是用户说的
+            // 「显示搜索完成，过一会又刷新出几条」。
+            busy && results.isNotEmpty() -> Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp)
             ) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                // 一次性建立索引，完成后一次出全部结果（清单 3）：
-                // 不再写「结果会陆续出现」，避免看着像网络卡、一直在搜。
+                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                 Text(
-                    "正在建立索引…",
+                    "已找到 ${results.size} 个，仍在搜索…",
                     fontSize = 12.sp,
                     color = MutedText,
                     modifier = Modifier.padding(start = 8.dp)
                 )
             }
-        } else {
-            Text(
-                (if (searching) "搜索中…" else "找到 ${results.size} 个项目") +
-                    " · 位置「$folderLabel」" + if (search.ext.isNotBlank()) " · 后缀「${search.ext}」" else "",
+            busy -> Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp)
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Text(
+                    if (search.ctx == FileContext.SYNO) "正在由群晖搜索…" else "正在搜索…",
+                    fontSize = 12.sp,
+                    color = MutedText,
+                    modifier = Modifier.padding(start = 8.dp)
+                )
+            }
+            // 还没提交过搜索时什么都不显示：不给「点搜索开始」这类操作提示。
+            !search.hasSubmitted -> Spacer(Modifier.height(0.dp))
+            else -> Text(
+                "找到 ${results.size} 个项目",
                 fontSize = 12.sp,
                 color = MutedText,
                 modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp)
@@ -289,28 +355,41 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
                 Icon(Icons.Outlined.Search, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(38.dp))
                 Text(
                     when {
-                        state.searchIndexing -> "正在建立索引…"
-                        search.query.isBlank() -> "输入关键词开始搜索"
+                        busy -> "搜索中…"
+                        // 还没提交过：不可能是「没找到」，只是还没开始。
+                        !search.hasSubmitted -> "还没有搜索"
+                        search.submittedQuery.isBlank() && search.ext.isBlank() ->
+                            "输入关键词或选择后缀开始搜索"
+                        // 只有这条是「功能不可用」的原因说明，保留：它不是操作引导，
+                        // 而是解释「为什么搜不到」，用户按它去授权才能真正解决。
+                        search.ctx == FileContext.LOCAL && !state.localAccess ->
+                            "需要「所有文件访问」权限才能搜到全部文件"
                         else -> "没有找到匹配的文件或文件夹"
                     },
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(top = 10.dp)
                 )
-                Text("试试更换关键词、文件夹或后缀", fontSize = 12.sp, color = MutedText, modifier = Modifier.padding(top = 4.dp))
             }
         } else {
             LazyColumn(
                 contentPadding = PaddingValues(
                     start = 16.dp, end = 16.dp, top = 4.dp,
-                    // 选择态底栏是浮层，列表底部要留出高度，否则最后一行被压住。
-                    bottom = if (selecting) 96.dp else 24.dp
+                    // 选择态的操作栏是浮层，列表底部要留出它的高度，否则最后一行被压住；
+                    // 非选择态这一页没有底栏，只要 24dp 常规收尾。
+                    bottom = if (selecting) bottomBarClearance() else 24.dp
                 )
             ) {
                 itemsIndexed(
                     ordered,
                     key = { _, file -> vm.searchKeyOf(file) }
                 ) { index, file ->
+                    // 搜索结果不再是「每行一张独立圆角卡片」。
+                    //
+                    // 之前每行各自 `background(surface, 圆角)`，相邻两行的圆角之间会露出
+                    // 页面底色，形成一串细缝——用户看到的就是「搜索列表还有分割线」。
+                    // 现在整块结果是**一张连续卡片**：只有首尾两端有圆角，中间矩形相接，
+                    // 视觉上是一条干净的列表，靠行内留白分组（与其它页口径一致）。
                     val shape = when {
                         ordered.size == 1 -> RoundedCornerShape(20.dp)
                         index == 0 -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
@@ -324,13 +403,20 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
                             file,
                             selected = vm.searchKeyOf(file) in state.searchSelected,
                             selecting = selecting,
+                            // 不加载缩略图：一次搜索可能几百上千条，每行一次远端请求
+                            // 会把首屏和带宽全拖垮（DS file 的搜索结果同样只用类型图标）。
+                            thumbs = false,
                             onLongClick = { vm.toggleSearchSelected(file) },
                             subtitle = listOf(
                                 friendlyFolder(file.folder, state.localRoot),
                                 file.timeLabel,
                                 file.sizeLabel
                             ).filter { it.isNotBlank() }.joinToString(" · "),
-                            onMore = null
+                            onMore = null,
+                            // 关掉行自身的 12dp 圆角裁剪：搜索结果是「一整块连续卡片」，
+                            // 每行再各自圆角就会在行与行之间露出底色，看着像一条条分割线。
+                            // 圆角交给外层容器（首行上两角、末行下两角）。
+                            rowShape = RectangleShape,
                         ) {
                             // 选择态下点一行 = 继续勾选；否则才是打开。
                             if (selecting) vm.toggleSearchSelected(file) else vm.openSearchResult(file)
@@ -345,6 +431,15 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
     if (selecting) {
         val chosen = ordered.filter { vm.searchKeyOf(it) in state.searchSelected }
         val hasChosen = chosen.isNotEmpty()
+        // 选择栏必须放在一个有 BoxScope 的容器里才能 `align(BottomCenter)`：
+        // 这三个页面（回收站 / 搜索 / 传输）的根容器是 Column 或 pullRefresh 的
+        // BoxScope，但在 `if (selecting)` 分支里已经出了那个作用域，`align` 无处可依。
+        // 这里补一个定位层，结构与浏览页（基准）等价：都是 Box + align(BottomCenter)。
+        // 不再多套一层全屏 Box：那层节点每次切换选择态都参与测量，
+        // 是页面「跳一下」的来源之一。直接调用，组件内部自己贴底 + 给留白。
+                // 定位层：这一栏是覆盖页的浮层，必须自己钉在屏幕底部。
+        // 直接调用时它是宿主 Box 的第一个子元素，会默认落在左上角——
+        // 真机上「选择后操作栏跑到顶部」就是这么来的。
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             SelectionActionBar(
                 actions = buildList {
@@ -360,7 +455,8 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
                     })
                     add(SelectionAction(Icons.Outlined.MoreHoriz, "更多", enabled = hasChosen) { showMore = true })
                 },
-                modifier = Modifier.align(Alignment.BottomCenter)
+                // 外层 Box 已用 contentAlignment 压到底，内层不再需要 align；
+                // 外边距由调用方给（组件本身不含留白，见 SelectionActionBar 注释）。
             )
         }
     }
@@ -414,14 +510,35 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
         val atTop = pickerStack.isEmpty()
         AlertDialog(
             onDismissRequest = { folderDialog = false },
+            // **选择器内部的「退一层」由它自己负责。**
+            //
+            // 这不算违反「页面返回只有一个决策点」：对话框是一个独立的返回作用域，
+            // 页面层的 performBack 看不到它内部的栈。钻进了子目录再按返回，
+            // 用户期望的是回到上一级目录，而不是整个选择器消失
+            //（原话：进入筛选和搜索内容后，退出时也应该按顺序退出）。
+            //
+            // 注册位置必须在对话框内容的 @Composable 作用域里（AlertDialog 的参数位
+            // 不是 composable 作用域，写在那里会编译失败）。对话框自身会先消费返回
+            // 事件，所以这条只在「还能再退一层」时启用：栈非空退一层，栈空交给 Dialog 关闭。
             title = { Text("选择搜索位置", fontWeight = FontWeight.Bold) },
             text = {
+                BackHandler(enabled = !atTop) {
+                    pickerCurrent = pickerStack.last()
+                    pickerStack = pickerStack.dropLast(1)
+                }
                 Column(Modifier.fillMaxWidth()) {
                     // 面包屑（清单 12/19）：点哪层回哪层；无「上一级」。
                     val crumbs = buildList {
-                        // 第一层是模块名，不是「内部存储」：存储根只是本模块的根目录，
-                        // 单独占一层会让面包屑和浏览页对不上。
-                        add(null to MODULE_LABEL_LOCAL)
+                        // 第一层是**当前搜索端**的模块名，不能写死「本地文件」：
+                        // 在群晖 / 网络搜索页里写死本地，面包屑会把用户选的位置标成
+                        // 另一端的名字，看起来像「怎么都选不到群晖的目录」。
+                        add(
+                            null to when (search.ctx) {
+                                FileContext.LOCAL -> MODULE_LABEL_LOCAL
+                                FileContext.SYNO -> MODULE_LABEL_SYNO
+                                FileContext.NET -> MODULE_LABEL_NET
+                            }
+                        )
                         pickerStack.forEach { add(it to it.label) }
                         current?.let { add(it to it.label) }
                     }
@@ -434,9 +551,13 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
                         }
                     )
                     Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                        if (current == null) {
-                            // 「所有位置」只在第一层出现；本地端不再单列「内部存储」，
-                            // 它的语义和「所有位置」重复，用户也分不清选的是哪个。
+                        if (current == null && search.ctx != FileContext.NET) {
+                            // 「所有位置」只在第一层出现，且**网络端不提供**：
+                            // SMB / FTP / WebDAV 没有服务端搜索，多连接并搜要同时遍历
+                            // 好几台设备，耗时成倍、还可能因为其中一台超时把整次搜索拖死。
+                            // 网络端固定只搜一个连接，由下面的候选列表直接选。
+                            // 本地 / 群晖保留「所有位置」：本地是一次磁盘遍历，群晖由 NAS
+                            // 自己搜，跨多个根的成本都可以接受。
                             Row(
                                 Modifier.fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))

@@ -26,7 +26,7 @@ import com.yaoahos.myfilebox.android.data.ConfigSyncScheduler
 import com.yaoahos.myfilebox.android.data.ConfigSyncStore
 import com.yaoahos.myfilebox.android.data.DeviceProfile
 import com.yaoahos.myfilebox.android.data.PREFS_NAME
-import com.yaoahos.myfilebox.android.data.SyncInterval
+import com.yaoahos.myfilebox.android.data.SearchIndexCache
 import com.yaoahos.myfilebox.android.data.SyncSettings
 import com.yaoahos.myfilebox.android.data.DsmRepository
 import com.yaoahos.myfilebox.android.data.nameMatchesFilter
@@ -104,9 +104,8 @@ internal fun AppViewModel.selectTab(tab: TabKey) {
             recycleDir = "",
             shareManagerOpen = false,
             transferCenterOpen = false,
-            // 换底栏 = 换当前位置，筛选词不沿用。
-            nameFilter = "",
-            extensionFilter = "",
+            // 换底栏 = 换当前位置。筛选现在存在各自的 BrowserState 里，
+            // 新页面自带空筛选，不必在这里清全局字段。
             // 切换底栏也是进入新页面，统一动画方向不能沿用上一次的脏值。
             navDir = 1
         )
@@ -114,11 +113,6 @@ internal fun AppViewModel.selectTab(tab: TabKey) {
 
 
 /** FileContext 与底栏一一对应；用于阻止把网络页缓存到本地栏（面包屑跳 SMB 的根因）。 */
-internal fun AppViewModel.tabOfContext(ctx: FileContext): TabKey = when (ctx) {
-        FileContext.LOCAL -> TabKey.LOCAL
-        FileContext.SYNO -> TabKey.SYNO
-        FileContext.NET -> TabKey.NET
-    }
 
     /**
      * 「更多 → 首页」：回到指定端的根首页，而不是只退一层。
@@ -510,11 +504,17 @@ internal fun AppViewModel.deleteSynoConnection() {
             search = null,
             editSynoOpen = false,
             searchIndexNet = emptyMap(),
+            // 删掉 NAS 后它的索引也必须消失：索引已落盘，只清内存的话
+            // 下次打开搜索页会从快照里把上一台设备的目录又读回来。
+            searchIndexSyno = emptyList(),
             message = "已删除群晖连接"
         )
         // 凭据都清了，自动登录抑制也没意义（没有可登录的东西），恢复默认。
         autoLoginSuppressed = false
         clearSynoSnapshot()
+        // 索引快照与首页快照同一归属键，一起清：留着的话同一台机器重新登录、
+        // 但账号换了，旧账号的目录仍会被搜出来。
+        SearchIndexCache.clearSyno(prefsStore)
         rememberSession = true
         prefsStore.edit()
             .remove("login_server")
@@ -640,7 +640,6 @@ internal fun AppViewModel.exitSelection() {
 
     // ---------------------------------------------------------------- local data
 
-internal fun AppViewModel.hasLocalAccess(): Boolean = local.hasAccess()
 
 
     /** Re-check access when returning from the system permission screen. */
@@ -784,8 +783,11 @@ internal fun AppViewModel.parseServerInput(raw: String): Triple<String, String, 
 
 
 internal fun AppViewModel.saveConnection(id: String?, name: String, protocol: String, host: String, port: String, username: String, password: String, path: String, secure: Boolean): Boolean {
-        // 连接配置变更，网络搜索索引作废（清单 11）。
+        // 连接配置变更，网络搜索索引作废。
+        // 索引已落盘，只清内存的话下次搜索会把旧配置下扫到的条目又读回来
+        // （改了主机 / 根路径后，那些路径在新连接里根本不存在）。
         if (state.searchIndexNet.isNotEmpty()) state = state.copy(searchIndexNet = emptyMap())
+        SearchIndexCache.clearNet(prefsStore)
         // 用户可能把完整 URL 填进「服务器地址」，自动拆出 host/port/path。
         val (parsedHost, parsedPort, parsedPath) = parseServerInput(host)
         val effectivePort = parsedPort.ifBlank { port }

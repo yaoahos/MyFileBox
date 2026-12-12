@@ -97,6 +97,14 @@ data class AppPrefs(
     val viewMode: String = "grid",
     val tabViews: Map<String, String> = mapOf("local" to "grid", "syno" to "grid", "net" to "grid"),
     val favorites: Set<String> = emptySet(),
+    /**
+     * 是否显示隐藏文件 / 文件夹（`.` 开头的项）。
+     *
+     * 默认关：隐藏目录里绝大多数是应用内部产物（缩略图缓存、回收站、`.nomedia`），
+     * 混在文件列表与「最近」里只会干扰浏览。开关只作用于**展示与搜索**，
+     * 不影响压缩、上传等写操作（那些仍然跳过隐藏项，避免把缓存打进压缩包）。
+     */
+    val showHiddenFiles: Boolean = false,
     val sortKey: String = "name",
     val sortDir: String = "asc",
     /** 每个底栏独立的排序：key = "local_key"/"local_dir"/"syno_key"/…，空 = 用全局 sortKey/sortDir。 */

@@ -75,6 +75,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -162,26 +163,56 @@ internal fun downloadDirOf(task: TransferTask): String? {
     }
 }
 
+/**
+ * 从一条记录还原某个源条目，尽最大努力把 [FileEntry.sizeBytes] 补回来。
+ *
+ * 记录里的 [TransferTask.sources] 只有路径，直接拿来造 `FileEntry` 会得到
+ * `sizeBytes = 0`，后果是**进度分母变成 0**：卡片与详情里的「大小 / 已下载量」
+ * 一律显示 0 B，进度条退化成不确定态，恢复下载后看起来「从零开始」。
+ *
+ * 按可信度从高到低依次兜底：
+ * 1. 子项明细里的同路径大小——上一轮从远端真实拿到的值，最准；
+ * 2. 源在本机时直接 stat 源文件——上传记录靠它，源文件一直在本地；
+ * 3. 单文件记录且已成功：目标文件长度就是它的大小；
+ * 4. 单文件记录的 `totalBytes`——上一轮算好的分母，状态变化不会清掉它。
+ *
+ * 顺序不能颠倒：暂停中的下载目标是个半截文件，用它当分母会让卡片显示 100%
+ * 却内容不全；子项里的值来自远端 list，暂停也不会变小。
+ */
+internal fun entryFromRecord(
+    task: TransferTask,
+    path: String,
+    nameOverride: String? = null,
+    sizeOverride: Long? = null
+): FileEntry {
+        val leaf = path.trimEnd('/').substringAfterLast('/').ifBlank { task.title }
+        val name = nameOverride?.takeIf { it.isNotBlank() } ?: leaf
+        val fromChildren = task.children
+            .firstOrNull {
+                it.path == path || it.key == name || it.name == name || it.key.endsWith("/$leaf")
+            }
+            ?.sizeBytes?.takeIf { it > 0L }
+        val fromDisk = if (task.sourceCtx == FileContext.LOCAL.name) {
+            runCatching { File(path) }.getOrNull()?.takeIf { it.isFile }?.length()?.takeIf { it > 0L }
+        } else null
+        val fromTarget = if (task.sources.size <= 1 && task.status == TransferStatus.SUCCESS) {
+            File(task.target).takeIf { it.isFile }?.length()?.takeIf { it > 0L }
+        } else null
+        val fromTotal = if (task.sources.size <= 1) task.totalBytes.takeIf { it > 0L } else null
+        return FileEntry(
+            id = path, name = name, kind = FileKinds.of(name),
+            sizeLabel = "", timeLabel = "", folder = "", path = path,
+            sizeBytes = sizeOverride?.takeIf { it > 0L }
+                ?: fromChildren ?: fromDisk ?: fromTarget ?: fromTotal ?: 0L,
+            modified = 0L
+        )
+    }
+
+
 internal fun AppViewModel.rebuildTransferContext(task: TransferTask): Pair<TransferRequest, Destination>? {
         val sources = task.sources.filter { it.isNotBlank() }
         if (sources.isEmpty()) return null
-        val items = sources.map { path ->
-            val name = path.trimEnd('/').substringAfterLast('/').ifBlank { task.title }
-            // 能反推出大小就带上：恢复时「同名同大小即已完成」全靠这个值，
-            // 缺了它会把已经下完的文件当成半截删掉重下一遍。
-            val known = task.children
-                .firstOrNull { it.name == name || it.key == name || it.key.endsWith("/$name") }
-                ?.sizeBytes?.takeIf { it > 0L }
-                ?: (if (sources.size == 1) {
-                    File(task.target).takeIf { it.isFile }?.length()?.takeIf { it > 0L }
-                } else null)
-                ?: 0L
-            FileEntry(
-                id = path, name = name, kind = FileKinds.of(name),
-                sizeLabel = "", timeLabel = "", folder = "", path = path,
-                sizeBytes = known, modified = 0L
-            )
-        }
+        val items = sources.map { path -> entryFromRecord(task, path) }
         return when (task.mode) {
             TransferMode.DOWNLOAD -> {
                 val ctx = runCatching { FileContext.valueOf(task.sourceCtx) }.getOrNull() ?: return null
@@ -247,11 +278,19 @@ internal fun AppViewModel.resumeTransfer(task: TransferTask) {
             restartFromZero = task.mode == TransferMode.UPLOAD
         }
         // 保留原任务 id，只重置状态后重新执行。
+        // 顺便把分母补上：重建请求时条目大小可能反推得到（子项明细 / 源文件长度），
+        // 但旧记录的 totalBytes 仍是 0。不补的话「恢复」出来的任务分母还是 0，
+        // 卡片继续显示 0 B —— 这正是用户反馈「恢复后大小和已下载量都是 0」的成因之一。
+        val rebuiltBytes = request.items.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+            .takeIf { it > 0L }
+            ?: task.children.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+            .takeIf { it > 0L }
         updateTransfer(task.id) {
             it.copy(
                 status = TransferStatus.RUNNING, error = null, finishedAt = null,
                 completed = if (restartFromZero) 0 else it.completed,
-                completedBytes = if (restartFromZero) 0L else it.completedBytes
+                completedBytes = if (restartFromZero) 0L else it.completedBytes,
+                totalBytes = if (it.totalBytes > 0L) it.totalBytes else rebuiltBytes ?: 0L
             )
         }
         TransferCancellation.clear(task.id)
@@ -627,14 +666,10 @@ internal fun AppViewModel.redownloadTransfer(task: TransferTask) {
         val destination = transferDestinations[task.id]
         val ctx = request?.ctx ?: runCatching { FileContext.valueOf(task.sourceCtx) }.getOrNull()
         val netId = request?.netId ?: task.sourceNet.takeIf { it.isNotBlank() }
-        val items = request?.items ?: task.sources.map { path ->
-            val name = path.trimEnd('/').substringAfterLast('/').ifBlank { task.title }
-            FileEntry(
-                id = path, name = name, kind = FileKinds.of(name),
-                sizeLabel = "", timeLabel = "", folder = "", path = path,
-                sizeBytes = 0L, modified = 0L
-            )
-        }
+        // 请求已丢（冷启动 / 界面重建）时按记录还原。**大小必须一起补回来**：
+        // 旧实现这里一律写 sizeBytes = 0，于是 byteCount 算成 0，进度分母为 0，
+        // 重新下载的任务从第一帧起就显示「0 B / 0 B」、进度条退化成不确定态。
+        val items = request?.items ?: task.sources.map { path -> entryFromRecord(task, path) }
         if (ctx == null || ctx == FileContext.LOCAL || items.isEmpty()) {
             state = state.copy(
                 message = "无法重新下载：这条记录的原始位置未保存（旧版本记录），请在文件列表里重新下载"
@@ -658,7 +693,10 @@ internal fun AppViewModel.redownloadTransfer(task: TransferTask) {
             title = task.title,
             detail = "重新下载",
             itemCount = items.size,
-            byteCount = items.sumOf { it.sizeBytes.coerceAtLeast(0L) },
+            // 继承来的子项明细里带着每个文件的大小：请求已丢、条目大小又反推不出来时
+            // （文件夹任务尤其常见），按明细求和才不会让进度分母掉成 0。
+            byteCount = items.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+                .takeIf { it > 0L } ?: task.children.sumOf { it.sizeBytes.coerceAtLeast(0L) },
             verb = "下载",
             from = task.from,
             to = destPath,
@@ -866,8 +904,7 @@ internal fun AppViewModel.enterTransferFolder(ctx: FileContext, netId: String?, 
             homeSelected = emptySet(),
             homeSelecting = false,
             search = null,
-            nameFilter = "",
-            extensionFilter = "",
+            // 筛选存在 BrowserState 里，新页面自带空筛选。
             navDir = 1,
             loading = true
         )
@@ -912,23 +949,6 @@ internal fun AppViewModel.remoteConnectionIdFor(task: TransferTask): String? {
     }
 
 
-internal fun AppViewModel.fileEntryAt(path: String): FileEntry {
-        val file = File(path)
-        val local = file.exists()
-        val name = file.name
-        return FileEntry(
-            id = path,
-            name = name,
-            kind = if (local && file.isDirectory) FileKind.FOLDER else FileKinds.of(name),
-            sizeLabel = if (local && file.isDirectory) "文件夹"
-                else LocalRepository.formatSize(if (local) file.length() else 0L),
-            timeLabel = if (local) LocalRepository.formatTime(file.lastModified()) else "",
-            folder = localFolderLabel(path),
-            path = path,
-            sizeBytes = if (local) file.length() else 0L,
-            modified = if (local) file.lastModified() else 0L
-        )
-    }
 
 
 internal fun AppViewModel.performTransfer(destination: Destination) {
@@ -955,6 +975,9 @@ internal fun AppViewModel.performTransfer(destination: Destination) {
             return
         }
         lastTransferError = null
+        // 用户可能在别的页面切了网再回来点传输：这里补一次指纹比对。
+        // 不比对的话，新网络下仍会拿上一个网络解析出的端点（多半是中转）跑完整段传输。
+        if (state.session != null) detectNetworkSwitchNow()
         val app = getApplication<Application>()
         // 远端根目录的 path 常常是空串：记录里「目标」就变成空的了。统一写成 "/"，
         // 去重与清理都按同一个口径比较。
@@ -1007,15 +1030,49 @@ internal fun AppViewModel.performTransfer(destination: Destination) {
             persistTransfers()
             TransferNotifications.ensureChannel(app)
             state = state.copy(message = "已加入${startVerb}队列 · ${created.size} 项")
+            // 多选不再一条条串行 join。
+            //
+            // 旧实现是 `created.forEach { ...join() }`：每条任务只有一个文件、内部
+            // 并行度永远是 1，于是设置里的「N 个文件同时下载」在「选中多个文件下载」
+            // 这个最常用的场景里一次都没生效——用户看到的就是「调了没用」。
+            //
+            // 现在改成：每条任务各自起跑，真正的并发名额由 [transfersGate] 按文件发放。
+            // 再套一层「同时只跑 parallelism 条任务」的限制，原因是文件夹任务内部
+            // 还会再派 worker：不限任务数的话，「10 个文件夹 × 每个 3 路」会同时
+            // 建几十个协程去抢名额，虽然最终持证数仍受闸门约束，但网络连接与
+            // 每文件一次远端 list 的探测请求会一起涌上来。
+            val concurrency = state.prefs.downloadConcurrency.coerceIn(1, 6)
+            transfersGate.setLimit(concurrency)
             viewModelScope.launch {
-                created.forEach { task ->
-                    // 排队期间用户可能删除 / 暂停了这条记录：跳过，不再执行。
-                    val live = transfers.firstOrNull { it.id == task.id } ?: return@forEach
-                    if (live.status != TransferStatus.QUEUED) return@forEach
-                    updateTransfer(task.id) { it.copy(status = TransferStatus.RUNNING) }
-                    startTransferService(app, task)
-                    val part = transferRequests[task.id] ?: return@forEach
-                    startTransferWork(live.copy(status = TransferStatus.RUNNING), part, destination)?.join()
+                // 上传继续串行：远端写并发上去容易触发 NAS 的会话 / 带宽保护，
+                // 也不在本次「下载并发」的设置语义里。
+                val sequential = request.mode != TransferMode.DOWNLOAD
+                if (sequential) {
+                    created.forEach { task ->
+                        val live = transfers.firstOrNull { it.id == task.id } ?: return@forEach
+                        if (live.status != TransferStatus.QUEUED) return@forEach
+                        updateTransfer(task.id) { it.copy(status = TransferStatus.RUNNING) }
+                        startTransferService(app, task)
+                        val part = transferRequests[task.id] ?: return@forEach
+                        startTransferWork(live.copy(status = TransferStatus.RUNNING), part, destination)?.join()
+                    }
+                } else {
+                    coroutineScope {
+                        val slots = Semaphore(concurrency)
+                        created.forEach { task ->
+                            launch {
+                                slots.withPermit {
+                                    // 排队期间用户可能删除 / 暂停了这条记录：跳过，不再执行。
+                                    val live = transfers.firstOrNull { it.id == task.id } ?: return@withPermit
+                                    if (live.status != TransferStatus.QUEUED) return@withPermit
+                                    updateTransfer(task.id) { it.copy(status = TransferStatus.RUNNING) }
+                                    startTransferService(app, task)
+                                    val part = transferRequests[task.id] ?: return@withPermit
+                                    startTransferWork(live.copy(status = TransferStatus.RUNNING), part, destination)?.join()
+                                }
+                            }
+                        }
+                    }
                 }
             }
             return
@@ -1117,6 +1174,24 @@ private fun AppViewModel.startTransferWork(
                     (request.ctx == FileContext.LOCAL && destination.type != DestType.LOCAL))
             val ok = withTimeoutOrNull(6 * 60 * 60 * 1000L) {
                 withContext(Dispatchers.IO) {
+                    // **任务开跑前先补一次网络比对与通道修复。**
+                    //
+                    // 旧实现只在「建任务那一刻」比对一次指纹（`requestTransfer` 里的
+                    // detectNetworkSwitchNow），任务一旦进入队列/重试/暂停恢复，
+                    // 就再也不看网络了。于是：
+                    //   移动数据下建的任务 → 回到家接上 WiFi → 队列里的任务继续跑，
+                    //   而它手里攥的还是**中继端点**，整段下载被中转带宽卡死。
+                    // 用户看到的现象就是「已经提示切到内网了，下载还是慢」。
+                    //
+                    // 这里在真正发请求前再看一眼；`repairChannelIfNeeded` 会按
+                    // ChannelPolicy 判断是否需要重建（中继→局域网直连只给一次机会，
+                    // 走中继本身时不重解析，不会白等十几秒）。
+                    if (request.ctx == FileContext.SYNO) {
+                        if (detectNetworkSwitchNow()) {
+                            android.util.Log.w("MFB-NET", "transfer ${task.id}: 网络已切换，重建通道后继续")
+                        }
+                        runCatching { repairChannelIfNeeded() }
+                    }
                     val progress: (Int) -> Unit = { done ->
                         viewModelScope.launch {
                             updateTransfer(task.id) { it.copy(completed = done) }
@@ -1191,7 +1266,13 @@ private fun AppViewModel.startTransferWork(
             }
             updateTransfer(task.id) { it.copy(
                 completed = if (status == TransferStatus.SUCCESS) it.total else it.completed,
-                completedBytes = if (status == TransferStatus.SUCCESS) it.totalBytes else it.completedBytes,
+                // 成功时把已下载量对齐到分母，但分母为 0 时绝不能覆盖：那会把已经
+                // 累计出来的字节数清成 0，卡片就显示「0 B / 0 B」，即使文件下完了。
+                completedBytes = when {
+                    status != TransferStatus.SUCCESS -> it.completedBytes
+                    it.totalBytes > 0L -> it.totalBytes
+                    else -> it.completedBytes
+                },
                 status = status,
                 finishedAt = if (status == TransferStatus.PAUSED) null else System.currentTimeMillis(),
                 // 文件夹任务：执行期间 target 被逐文件回调改成夹内某个文件，
@@ -1334,7 +1415,9 @@ internal fun AppViewModel.retryUploadTransfer(task: TransferTask) {
             title = task.title,
             detail = "重新上传",
             itemCount = req.items.size,
-            byteCount = req.items.sumOf { it.sizeBytes.coerceAtLeast(0L) },
+            // 同重新下载：条目大小可能全为 0，用继承的子项明细兜底，避免分母归零。
+            byteCount = req.items.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+                .takeIf { it > 0L } ?: task.children.sumOf { it.sizeBytes.coerceAtLeast(0L) },
             verb = "上传",
             from = task.from,
             to = normalizeRemotePath(dest.path),
@@ -1371,10 +1454,13 @@ internal fun AppViewModel.retryTransferChild(task: TransferTask, child: Transfer
             state = state.copy(message = "无法重试该项：来源信息已丢失，请整批重试")
             return
         }
-        val item = FileEntry(
-            id = child.path, name = child.name, kind = FileKinds.of(child.name.substringAfterLast('/')),
-            sizeLabel = "", timeLabel = "", folder = "", path = child.path,
-            sizeBytes = child.sizeBytes, modified = 0L
+        // 子项大小优先用它自己记的；为 0（旧记录 / 恢复后明细丢失）时按
+        // 记录级的线索再反推一次（源在本机读文件、子项 target 已落盘等），
+        // 否则单项重试出来的任务分母是 0，进度条又变成不确定态。
+        val item = entryFromRecord(
+            task, child.path,
+            nameOverride = child.name,
+            sizeOverride = child.sizeBytes
         )
         if (task.mode == TransferMode.DOWNLOAD && ctx != FileContext.LOCAL) {
             val destPath = transferDestinations[task.id]?.path
@@ -1383,7 +1469,9 @@ internal fun AppViewModel.retryTransferChild(task: TransferTask, child: Transfer
             val dest = Destination(DestType.LOCAL, "", "本地", "下载位置", destPath)
             launchTransferTask(
                 mode = TransferMode.DOWNLOAD, title = child.name, detail = "重试该项",
-                itemCount = 1, byteCount = child.sizeBytes, verb = "下载",
+                // 用还原后的 item.sizeBytes 而不是 child.sizeBytes：后者在旧记录里可能是 0，
+                // 传进去会让这条单项任务的进度分母也是 0。
+                itemCount = 1, byteCount = item.sizeBytes, verb = "下载",
                 from = task.from, to = destPath, targetCtx = FileContext.LOCAL.name,
                 sources = listOf(child.path), sourceCtx = ctx.name, sourceNet = netId ?: "",
                 // 单项重试：这一条就是用户看到的那个条目。
@@ -1403,7 +1491,7 @@ internal fun AppViewModel.retryTransferChild(task: TransferTask, child: Transfer
             }
             launchTransferTask(
                 mode = TransferMode.UPLOAD, title = child.name, detail = "重试该项",
-                itemCount = 1, byteCount = child.sizeBytes, verb = "上传",
+                itemCount = 1, byteCount = item.sizeBytes, verb = "上传",
                 from = task.from, to = dest.path, targetCtx = task.targetCtx, targetNet = task.targetNet,
                 sources = listOf(child.path), sourceCtx = FileContext.LOCAL.name,
                 sourceItems = listOf(child.path)
@@ -1513,13 +1601,20 @@ internal fun AppViewModel.launchTransferTask(
         work: suspend (AppViewModel.TaskReporter) -> Boolean
     ): String {
         val app = getApplication<Application>()
+        // 进度分母的最后一道兜底：调用点给 0（记录重建、条目大小拿不到）时，
+        // 优先按继承的子项明细求和。分母一旦是 0，进度条会退化成不确定态、
+        // 大小整行显示 0 B，看起来就是「文件大小和已下载量都没了」。
+        // 确实一点都算不出来（例如文件夹尚未展开）时仍保持 0：那属于「还不知道」，
+        // 由文件夹展开后的 onTotalBytes 补上，不能拿条目数硬造一个字节数。
+        val effectiveTotalBytes = byteCount.coerceAtLeast(0L).takeIf { it > 0L }
+            ?: carryChildren.sumOf { it.sizeBytes.coerceAtLeast(0L) }
         val task = TransferTask(
             id = taskId,
             mode = mode,
             title = title,
             detail = detail,
             total = itemCount.coerceAtLeast(1),
-            totalBytes = byteCount.coerceAtLeast(0L),
+            totalBytes = effectiveTotalBytes,
             status = TransferStatus.RUNNING,
             from = from,
             to = to,
@@ -1566,7 +1661,12 @@ internal fun AppViewModel.launchTransferTask(
             updateTransfer(task.id) {
                 it.copy(
                     completed = if (status == TransferStatus.SUCCESS) it.total else it.completed,
-                    completedBytes = if (status == TransferStatus.SUCCESS) it.totalBytes else it.completedBytes,
+                    // 同 startTransferWork：分母为 0 时不能拿它覆盖已下载量。
+                    completedBytes = when {
+                        status != TransferStatus.SUCCESS -> it.completedBytes
+                        it.totalBytes > 0L -> it.totalBytes
+                        else -> it.completedBytes
+                    },
                     status = status,
                     finishedAt = if (status == TransferStatus.PAUSED) null else System.currentTimeMillis(),
                     error = when (status) {
@@ -1908,8 +2008,14 @@ internal suspend fun AppViewModel.downloadToLocal(
         }
 
         // 并发度可在设置里调（1~6）：默认 3 兼顾速度与 NAS/中继压力，弱网可调低、
-        // 内网高速 NAS 可调高。每个文件独立协程 + 并发闸门；会话/连接每次调用新建，并发安全。
+        // 内网高速 NAS 可调高。
+        //
+        // 名额由全局 [transfersGate] 按**单个文件**发放，这里只决定「同时起跑几路
+        // worker」。两条路径都走同一个闸门，所以：
+        // - 多选拆出的多条任务会同时起跑（不再串行 join），合计仍受设置限制；
+        // - 一条文件夹任务内部的多 worker 也受同一限制，不会和别的任务叠乘。
         val parallelism = state.prefs.downloadConcurrency.coerceIn(1, 6)
+        transfersGate.setLimit(parallelism)
 
         // 多文件用可抢占队列调度：支持单文件暂停 / 恢复续传 / 提前开始。
         // 单文件（children 为空）不需要控制器，走原来的单趟下载。
@@ -2055,14 +2161,26 @@ internal suspend fun AppViewModel.downloadToLocal(
             var ticker: kotlinx.coroutines.Job? = null
             val ok = try {
                 when (ctx) {
-                    FileContext.SYNO -> state.session?.let {
-                        // 只有「任务续传」或「本子项恢复」才从 .part 续；全新下载若残留旧 .part
-                        // 视为脏数据（远端文件可能已变化），直接从头下。
-                        val partFile = File(unique.parentFile, "${unique.name}.part")
-                        if (!resumeFromPart && partFile.exists()) runCatching { partFile.delete() }
-                        dsm.download(it, entry.path, unique, fileBytes, abortCheck, resume = resumeFromPart && partFile.exists())
-                    } ?: false
-                    FileContext.NET -> {
+                    FileContext.SYNO -> {
+                        // 切过网时旧端点可能还是中转：整份文件走中转能慢一个量级，
+                        // 这里先等通道修好（只在确实需要时才有耗时），再取最新 session。
+                        // **修通道不占名额**：它可能等几秒，持证等着会让别的文件白排队。
+                        repairChannelIfNeeded()
+                        val session = state.session
+                        if (session == null) {
+                            false
+                        } else transfersGate.withPermit {
+                            // 只有「任务续传」或「本子项恢复」才从 .part 续；全新下载若残留旧 .part
+                            // 视为脏数据（远端文件可能已变化），直接从头下。
+                            val partFile = File(unique.parentFile, "${unique.name}.part")
+                            if (!resumeFromPart && partFile.exists()) runCatching { partFile.delete() }
+                            dsm.download(
+                                session, entry.path, unique, fileBytes, abortCheck,
+                                resume = resumeFromPart && partFile.exists()
+                            )
+                        }
+                    }
+                    FileContext.NET -> transfersGate.withPermit {
                         // 直接写最终文件，不再用 .part 中转（各网络协议都不支持中途续传，
                         // 且 MIUI FUSE 下 rename 刚写完的临时文件必失败——真机实证）。
                         ticker = viewModelScope.launch {
@@ -2623,11 +2741,188 @@ internal fun AppViewModel.setDownloadFolder(path: String, silent: Boolean = fals
     }
 
 
-internal fun AppViewModel.downloadFolderCandidates(): List<Pair<String, String>> {
-        val base = state.localFolders.map { it.path to it.name }.toMutableList()
-        val downloads = local.downloadsDir()
-        if (base.none { it.first == downloads.absolutePath }) {
-            base += downloads.absolutePath to downloads.name
+
+
+// ---------------------------------------------------------------- 传输中心多选
+
+/**
+ * 传输中心的多选。
+ *
+ * 与文件列表的选择态完全同构：长按进入、点按切换、底栏批量操作、返回键退出。
+ * 之所以要单独一套，是因为传输记录的操作粒度不同——批量只做三类有意义的事：
+ * 暂停 / 恢复（按记录当前状态自动分流）、重试失败的、删除（记录或产物）。
+ * 「批量打开」没有意义（每条记录打开的位置各不相同），故不提供。
+ */
+
+internal fun AppViewModel.toggleTransferSelected(id: String) {
+        val now = state.transferSelected
+        state = state.copy(
+            transferSelected = if (id in now) now - id else now + id,
+            transferSelecting = true
+        )
+    }
+
+
+    /** **退出传输页的选择态**（返回用）：勾选与选择态一起清。 */
+internal fun AppViewModel.clearTransferSelection() {
+        state = state.copy(transferSelected = emptySet(), transferSelecting = false)
+    }
+
+
+    /**
+     * **只清空传输页勾选**，仍留在选择态（全选按钮的「取消全选」用它）。
+     *
+     * 早先取消全选直接走 [clearTransferSelection]，连选择态一起退掉：
+     * 点「取消全选」整页跳回普通态、右上角的「清空记录」冒出来——用户只是想重新挑几条
+     *（原话：取消全选是清空选择，不是退出选择状态）。
+     */
+internal fun AppViewModel.deselectAllTransfers() {
+        if (state.transferSelected.isEmpty()) return
+        state = state.copy(transferSelected = emptySet())
+    }
+
+
+internal fun AppViewModel.selectAllTransfers(ids: Set<String>) {
+        state = state.copy(
+            transferSelected = ids,
+            transferSelecting = ids.isNotEmpty()
+        )
+    }
+
+
+/** 批量暂停：只对正在传输 / 排队中的记录生效，其余跳过（不是错误）。 */
+internal fun AppViewModel.pauseSelectedTransfers() {
+        val ids = state.transferSelected
+        if (ids.isEmpty()) return
+        val targets = transfers.filter {
+            it.id in ids && (it.status == TransferStatus.RUNNING || it.status == TransferStatus.QUEUED)
         }
-        return base.distinctBy { it.first }
+        if (targets.isEmpty()) {
+            state = state.copy(message = "选中的记录里没有正在传输的任务")
+            return
+        }
+        targets.forEach { cancelTransfer(it.id) }
+        state = state.copy(
+            message = "已暂停 ${targets.size} 个传输",
+            transferSelected = emptySet(),
+            transferSelecting = false
+        )
+    }
+
+
+/**
+ * 批量恢复 / 重试。
+ *
+ * 分成两路：暂停中的走 [resumeTransfer]（续传，保留已完成部分），失败的走
+ * [retryTransfer]（重新发起）。两者对用户是同一个动作「继续」，但底层语义不同，
+ * 合在一个按钮里按状态分流最不容易选错。
+ */
+internal fun AppViewModel.resumeSelectedTransfers() {
+        val ids = state.transferSelected
+        if (ids.isEmpty()) return
+        val targets = transfers.filter {
+            it.id in ids && (it.status == TransferStatus.PAUSED || it.status == TransferStatus.FAILED)
+        }
+        if (targets.isEmpty()) {
+            state = state.copy(message = "选中的记录里没有可恢复或可重试的任务")
+            return
+        }
+        state = state.copy(transferSelected = emptySet(), transferSelecting = false)
+        targets.forEach { task ->
+            when (task.status) {
+                TransferStatus.PAUSED -> resumeTransfer(task)
+                else -> retryTransfer(task)
+            }
+        }
+        state = state.copy(message = "已恢复 / 重试 ${targets.size} 个传输")
+    }
+
+
+/**
+ * 批量删除记录。
+ *
+ * 只删记录、不动文件（与单条的「删除记录」一致）。要连产物一起删，必须先让用户
+ * 明确知道会删掉磁盘上的文件——批量场景下这个确认代价太高，所以单独提供
+ * [deleteSelectedTransferFiles]，由界面弹一次确认。
+ */
+internal fun AppViewModel.deleteSelectedTransferRecords() {
+        val ids = state.transferSelected
+        if (ids.isEmpty()) return
+        ids.forEach { deleteTransferRecord(it) }
+        state = state.copy(
+            message = "已删除 ${ids.size} 条记录",
+            transferSelected = emptySet(),
+            transferSelecting = false
+        )
+    }
+
+
+/**
+ * 批量删除记录 + 产物。
+ *
+ * 逐条走 [deleteTransferFile]：它会先停协程、再删本机文件或远端文件，并清理
+ * `.part` 与空目录。批量版本不额外做并行——删除本身是 IO 密集但条数有限，
+ * 并发删同一目录容易互相干扰（目录回收是自底向上的）。
+ */
+internal fun AppViewModel.deleteSelectedTransferFiles() {
+        val ids = state.transferSelected
+        if (ids.isEmpty()) return
+        val targets = transfers.filter { it.id in ids }
+        state = state.copy(transferSelected = emptySet(), transferSelecting = false)
+        targets.forEach { deleteTransferFile(it) }
+        state = state.copy(message = "已删除 ${targets.size} 项及其文件")
+    }
+
+
+/**
+ * 批量「重新下载 / 重新上传」。
+ *
+ * 这是传输中心多选里唯一按**方向**分流的动作：下载记录只能重新下载、上传记录
+ * 只能重新上传，混选时两条路各走各的——不报错、也不要求用户先按方向筛选。
+ *
+ * 与「恢复」的区别：恢复是**续传**（保留已完成部分、从断点接着走）；
+ * 重新下载 / 重新上传是**重新取一份**（换机器、目标被删、想重来一遍）。
+ * 两者语义不同，所以是两个独立动作，不能合并。
+ *
+ * 逐条走 [redownloadTransfer] / [retryUploadTransfer]：它们自己会重建请求、
+ * 补回文件大小、回到原下载目录。这里只负责分流与清选择态。
+ */
+internal fun AppViewModel.restartSelectedTransfers() {
+        val ids = state.transferSelected
+        if (ids.isEmpty()) return
+        val chosen = transfers.filter { it.id in ids }
+        // 只在「完成 / 失败 / 取消 / 文件丢失」这类终态上重来；
+        // 正在跑或暂停中的走「恢复」更合理（不浪费已传的字节）。
+        val restartable = chosen.filter {
+            it.status == TransferStatus.SUCCESS || it.status == TransferStatus.FAILED ||
+                it.status == TransferStatus.CANCELLED || it.status == TransferStatus.MISSING
+        }
+        if (restartable.isEmpty()) {
+            state = state.copy(message = "选中的记录都在传输中，请用「暂停 / 恢复」")
+            return
+        }
+        state = state.copy(transferSelected = emptySet(), transferSelecting = false)
+        val downloads = restartable.count { it.mode == TransferMode.DOWNLOAD }
+        val uploads = restartable.count { it.mode == TransferMode.UPLOAD }
+        restartable.forEach { task ->
+            when (task.mode) {
+                TransferMode.DOWNLOAD -> redownloadTransfer(task)
+                TransferMode.UPLOAD -> retryUploadTransfer(task)
+                // COPY / MOVE 是本地或远端的目录搬运，不是「重新传一遍」；
+                // 批量里没有对应动作，跳过即可（这类记录本来也不会是传输中心的常见项）。
+                else -> Unit
+            }
+        }
+        // 提示放在最后：上面每个动作都会自己写 message，以这句汇总覆盖，
+        // 否则用户只看到最后一次的「重新上传 · xxx」。
+        state = state.copy(
+            message = buildString {
+                append("已重新发起 ${restartable.size} 项")
+                val parts = buildList {
+                    if (downloads > 0) add("下载 $downloads")
+                    if (uploads > 0) add("上传 $uploads")
+                }
+                if (parts.isNotEmpty()) append("（${parts.joinToString("、")}）")
+            }
+        )
     }

@@ -139,6 +139,7 @@ internal fun AppViewModel.loadPrefs(): AppPrefs {
             viewMode = prefsStore.getString("view_mode", "grid") ?: "grid",
             tabViews = tabViews,
             favorites = prefsStore.getStringSet("favorites", emptySet()).orEmpty().toSet(),
+            showHiddenFiles = prefsStore.getBoolean("show_hidden_files", false),
             sortKey = prefsStore.getString("sort_key", "name") ?: "name",
             sortDir = prefsStore.getString("sort_dir", "asc") ?: "asc",
             tabSorts = buildMap {
@@ -492,6 +493,7 @@ private fun AppViewModel.writePrefsSnapshot(
             .putBoolean("show_net", prefs.showNet)
             .putString("default_tab", prefs.defaultTab.name)
             .putString("download_folder", prefs.downloadFolder)
+            .putBoolean("show_hidden_files", prefs.showHiddenFiles)
             .putInt("download_concurrency", prefs.downloadConcurrency.coerceIn(1, 6))
             .putString("module_order", prefs.moduleOrder.joinToString(","))
             .putStringSet("hidden_modules", prefs.hiddenModules)

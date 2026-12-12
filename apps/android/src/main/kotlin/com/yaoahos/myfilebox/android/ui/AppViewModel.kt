@@ -109,7 +109,33 @@ data class BrowserState(
      * 必须按 favorites 集合重算 items，否则取消掉的文件会一直留在列表里
      * （退出重进才消失，3.9.17 修）。
      */
-    val favorites: Boolean = false
+    val favorites: Boolean = false,
+    /**
+     * 「从搜索结果直接钻进目录」时用的临时来源页。
+     *
+     * 它不是真实浏览路径上的一站：只为让 `openFolder` 有个来源上下文。
+     * `pushBrowser` 见到它必须**跳过**，不能压进返回栈——压进去以后
+     * 返回会落在这一页（表现为退到某个不相干的上级目录），
+     * 而不是回到搜索结果页。见 `openSearchResult`。
+     */
+    val fromSearchResult: Boolean = false,
+    /**
+     * **这一页自己的筛选条件。**
+     *
+     * 筛选跟着「位置」走，不跟着「会话」走：每层目录各自记一份，进入新目录为空，
+     * 返回时恢复那一层原来那份。
+     *
+     * 存在 [BrowserState] 里而不是另建一张 `path → 筛选` 映射表，是因为
+     * 返回栈里本来就躺着每一层的 `BrowserState`——页面退回去时字段自动就回来了，
+     * 不需要额外维护「目录被删了要清映射」这种事。
+     *
+     * 早先只有一对全局 `nameFilter`，进目录时被 `pushBrowser` 清空（换目录换筛选
+     * 本身没错），但首页用的也是同一对字段，于是首页的筛选被一起清掉：
+     * 用户录屏里「首页筛 pic → 进 Pictures → 返回」筛选条消失、12 项全回来了。
+     */
+    val nameFilter: String = "",
+    /** 这一页自己的后缀筛选，与 [nameFilter] 同时生效（同时满足才显示）。 */
+    val extensionFilter: String = ""
 )
 
 /**
@@ -254,11 +280,59 @@ data class TransferTask(
 
 data class SearchState(
     val ctx: FileContext,
+    /** 输入框里的文字。用户可以随手改，改了不会立刻搜索。 */
     val query: String = "",
+    /**
+     * **已经提交搜索**的关键词。
+     *
+     * 与 [query] 分开是必须的：`query` 跟着输入框逐字变化，而 [searchResults] 只认
+     * 这一个字段。混用会出现「没点搜索也出结果」——因为结果池按新输入的词被重新过滤了，
+     * 看起来像搜索自己跑了。
+     */
+    val submittedQuery: String = "",
+    /**
+     * 本次会话是否**已经提交过至少一次搜索**。
+     *
+     * 界面必须靠它区分三种「结果为空」：
+     * 1. 还没搜过（输入框里有字、但没点搜索）→ 什么都不该说，更不该说「没找到」；
+     * 2. 搜过了、正在搜 → 显示进度；
+     * 3. 搜过了、确实没有 → 才显示「没有找到匹配的文件」。
+     *
+     * 早先没有这个字段，界面只能看 `results.isEmpty()` 就报「没找到」，
+     * 于是用户刚打完字、还没点搜索，屏幕上已经写着「找到 0 个项目」。
+     */
+    val hasSubmitted: Boolean = false,
     val folder: String = "all",
     val ext: String = "",
     /** 位置筛选的人类可读名称；支持任意层级目录后无法再从扁平列表反查。 */
-    val folderLabel: String = "所有位置"
+    val folderLabel: String = "所有位置",
+    /**
+     * 非空表示**正在看从搜索结果钻进去的某个目录**（值是那个目录的完整路径）。
+     *
+     * 搜索结果点进文件夹后，搜索页不能关（关键词和位置 / 后缀筛选都在里面，
+     * 那是返回链的一站），但页面必须显示目录内容。这个字段就是给
+     * `pageKeyOf` 用的开关：非空 → 渲染浏览页；空 → 渲染搜索页。
+     *
+     * 早先想用 `browserStack.isNotEmpty()` 代替，是错的：进入结果目录时
+     * 返回栈**就是空的**（临时来源页不入栈，否则按返回会落到它而不是搜索页），
+     * 栈空却被判成「还在搜索页」，真机表现是「点列表项毫无反应」。
+     * 退回到搜索页时清空它（见 backFromBrowser）。
+     */
+    val searchDrillPath: String = ""
+)
+
+/**
+ * 一次本地搜索的覆盖范围，原样展示给用户。
+ *
+ * 搜索最容易让人误解的一点是「没搜到」到底是「确实没有」还是「没扫到」：
+ * 权限没给、位置选得窄、被结果上限截断，表现都是空列表同一种样子。
+ * 把扫了哪些根、扫了多少条目、有没有被截断写出来，用户自己就能判断。
+ */
+data class LocalSearchCoverage(
+    val roots: List<String>,
+    val scannedDirs: Int,
+    val scannedEntries: Int,
+    val truncated: Boolean
 )
 
 /** 「打开方式」里的一条：真实安装的应用。系统选择器用空包名表示。 */
@@ -433,6 +507,14 @@ data class MyFileBoxState(
      */
     val searchSelected: Set<String> = emptySet(),
     val searchSelecting: Boolean = false,
+    /**
+     * 传输中心的多选。
+     *
+     * 走独立字段而不是复用 `selected`：传输记录不是目录条目，两套勾选混在一起会让
+     * 「在传输页选了 3 条，回文件夹页还挂着 3 项」。键用记录的 `id`。
+     */
+    val transferSelected: Set<String> = emptySet(),
+    val transferSelecting: Boolean = false,
     /** 待删除项来自搜索页：确认后要一并退出搜索页选择态。 */
     val pendingDeleteSearch: Boolean = false,
     /** 待删除项的网络连接 id（搜索页没有浏览上下文，删除时必须显式带上）。 */
@@ -461,15 +543,16 @@ data class MyFileBoxState(
      * 状态，由页面把「网络已切换，正在重建连接」写出来。
      */
     val repairingChannel: Boolean = false,
-    /** 名称筛选词，只作用于当前所在位置；进入下一级目录 / 切换底栏时清空。 */
-    val nameFilter: String = "",
     /**
-     * 后缀名筛选词（`jpg,png` 这种，逗号或空格分隔）。
+     * **首页（本地 / 群晖 / 网络 三个根页）自己的筛选条件。**
      *
-     * 与名称筛选同生共死：同样只作用于当前位置、同样在换目录时清空。
-     * 文件夹不受它影响——否则一筛后缀，目录就全消失，连返回下一级都做不到。
+     * 首页不挂在任何 `BrowserState` 上（`browser == null` 就是首页），
+     * 所以它的筛选单独存一份；目录页的筛选存在各自的 [BrowserState] 里。
+     * 两者互不影响：进目录不会带走首页的筛选（用户录屏复现的那个 bug 就出在这里），
+     * 退出目录也不会把目录的筛选带回首页。
      */
-    val extensionFilter: String = "",
+    val homeNameFilter: String = "",
+    val homeExtensionFilter: String = "",
     val screenStack: List<Screen> = emptyList(),
     val selectionActive: Boolean = false,
     val homeSelected: Set<String> = emptySet(),
@@ -483,8 +566,42 @@ data class MyFileBoxState(
     val searchIndexSyno: List<FileEntry> = emptyList(),
     /** 网络搜索索引（清单 11）：连接 id → 深层条目。 */
     val searchIndexNet: Map<String, List<FileEntry>> = emptyMap(),
+    /**
+     * 本地搜索的结果集，由 [runLocalSearch] 在 IO 线程实时遍历后写回。
+     *
+     * 不再从 `localFiles`（启动时的全盘快照）里过滤：那份快照有 6 层深度上限、
+     * 只收文件不收深层文件夹、而且随时间变旧，用户看到的「搜不到 / 结果不对」
+     * 多半来自这里。搜索结果必须独立成字段，不能与首页列表互相污染。
+     */
+    val localSearchResults: List<FileEntry> = emptyList(),
+    /** 本地搜索是否正在遍历（决定界面显示「搜索中」还是「找到 N 个」）。 */
+    val localSearchRunning: Boolean = false,
+    /**
+     * 本地搜索的覆盖说明：扫了哪些根、扫了多少条目、是否被上限截断。
+     *
+     * 空结果时这是用户唯一能用来判断「是没这个文件还是没扫到」的依据。
+     */
+    val localSearchCoverage: LocalSearchCoverage? = null,
     val selected: Set<String> = emptySet(),
-    val preview: FileEntry? = null,
+    /**
+     * 筛选对话框是否打开（浏览页 / 首页 / 收藏页 / 回收站共用这一份）。
+     *
+     * 为什么要提升到 ViewModel：返回键的层级必须能「看见」对话框这一层。
+     * 早先它是各页面里的一个 `var filterOpen by remember { mutableStateOf(false) }`，
+     * 根状态的 performBack 完全不知道它开着，于是打开筛选后按返回会**跳过对话框**
+     * 直接执行下一层（清筛选或退页面）——用户看到的就是「一步到位退到了首页」。
+     * 现在是状态的一部分，返回会先关对话框（用户原话：进入筛选后退出时也应该按顺序退出）。
+     */
+    val filterDialogOpen: Boolean = false,
+    /**
+     * 回收站自己的筛选对话框。
+     *
+     * 与 [filterDialogOpen] 分开而不是共用一个：回收站读写的是 recycleNameFilter /
+     * recycleExtFilter 那一对字段，和浏览页的 nameFilter / extensionFilter 互不相干。
+     * 共用会让「在浏览页开着筛选框、又进回收站开筛选框」互相串味；
+     * 分开之后两个弹层各自独立，返回键按层级关掉最上面那个。
+     */
+    val recycleFilterDialogOpen: Boolean = false,
     /** 正在缓存并打开远端文件；非空时根组合显示可取消的进度条。 */
     val openingFile: OpeningFile? = null,
     val openWith: FileEntry? = null,
@@ -563,7 +680,20 @@ data class MyFileBoxState(
     val cloudFilesLoading: Boolean = false,
     /** 列目录失败的原因（云端没配好、目录不存在、网络不通）。 */
     val cloudFilesError: String? = null
-)
+) {
+    /**
+     * 当前生效的名称筛选词：目录页读自己那一份，首页读首页那一份。
+     *
+     * 界面与判定逻辑统一从这里取，避免再出现「这处读全局、那处读本页」的分裂——
+     * 分裂的结果就是首页与目录互串筛选（用户录屏里的那个 bug）。
+     */
+    val activeNameFilter: String
+        get() = browser?.nameFilter ?: homeNameFilter
+
+    /** 当前生效的后缀筛选词，口径同 [activeNameFilter]。 */
+    val activeExtensionFilter: String
+        get() = browser?.extensionFilter ?: homeExtensionFilter
+}
 
 /** MIME → 给普通用户看的类型名（设置页「打开方式」、各类提示文案共用）。 */
 internal val mimeTypeLabels = mapOf(
@@ -605,6 +735,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     internal val dsm = DsmRepository()
 
+    /**
+     * 文件传输并发的唯一闸门。
+     *
+     * 名额按「单个文件」发放，多选任务的并发与文件夹内部的 worker 共用它，
+     * 合计不会超过设置里的并发数（详见 [TransferGate]）。
+     * 初值直接读偏好：冷启动后第一次传输就要按用户设过的值跑，不能先按默认 3 跑一轮。
+     */
+    internal val transfersGate = TransferGate(
+        prefsStore.getInt("download_concurrency", 3).coerceIn(1, 6)
+    )
+
+    init {
+        // 数据层要据此决定 QuickConnect 缓存能不能直接复用：在局域网里命中中转缓存，
+        // 会让整段下载都走中转。判断放这里注入，DsmRepository 就不用持有 Context。
+        dsm.onLanNetwork = { onLanTransport() }
+    }
+
     /** 群晖删除单元索引：#recycle 里「整只文件夹」与「中间层目录」只能靠删时记录区分。 */
     internal val synoRecycleIndex = SynoRecycleIndex(File(app.filesDir, "syno_recycle_index.json"))
 
@@ -621,6 +768,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** 最近一次网络切换时刻：切换后短时间内网络类错误也允许自动重连。 */
     @Volatile
     internal var networkChangedAt: Long = 0L
+
+    /**
+     * 「中转 → 局域网直连」升级的重试冷却截止时间（毫秒时间戳）。
+     *
+     * 判据不再依赖一次性标记：只要**端点是中继、当前又在局域网**，每次发请求前都该
+     * 重新解析一次（家里 WiFi 下 QuickConnect 能返回局域网直连地址，比中继快一个量级）。
+     *
+     * 但解析本身要几秒，失败时不能每个文件、每次进目录都重来一遍，否则比走中继还慢。
+     * 所以失败后进冷却（[RELAY_UPGRADE_COOLDOWN_MS]），到期再试——而不是像旧实现
+     * 那样「一次失败就永久留在中继」：那正是「数据网登录 → 回家切 WiFi → 下载仍走中继」。
+     */
+    @Volatile
+    internal var relayUpgradeCooldownUntil: Long = 0L
+
+    /**
+     * 本次联网周期内是否还给「中转 → 局域网直连」留一次升级机会。
+     *
+     * 仅用于切网瞬间的加速判定，**不再是**升级的必要条件（见 [relayUpgradeCooldownUntil]）。
+     */
+    @Volatile
+    internal var relayUpgradePending: Boolean = true
 
     internal val startedAt = System.currentTimeMillis()
 
@@ -1017,6 +1185,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
 
     internal var searchIndexJob: Job? = null
+
+    /**
+     * 本地实时搜索的协程。
+     *
+     * 与 [searchIndexJob] 分开：索引那条是远端遍历（几十次网络请求，几分钟都可能跑），
+     * 这条是本地磁盘遍历（几百毫秒到几秒）。混用一个字段会互相 cancel——
+     * 搜一次本地就把正在建的群晖索引打断，反过来也一样。
+     */
+    internal var searchJob: Job? = null
+
+    /**
+     * 群晖服务端搜索的序号（单调递增）。
+     *
+     * 每次发起搜索都 ++ 一次，回调里比对「我这次还是不是当前那次」。`Job.cancel()`
+     * 无法中断已经阻塞在 OkHttp `execute()` 里的旧任务，它会在返回后继续把旧结果
+     * 写进 state——界面因此出现「已找到 N 个，仍在搜索…」永不结束的假状态。
+     */
+    internal var synoSearchSeq: Int = 0
+
+    /**
+     * 「停止打字后再发起远端搜索」的防抖协程。
+     *
+     * 必须与 [searchJob] 分开：防抖协程本身要等 400ms，若它和真正执行搜索的协程
+     * 共用一个 Job 字段，防抖里那句 `cancel()` 会把**自己**取消掉，搜索永远发不出去。
+     * 这是第一版群晖搜索「一直在建立索引但出不来结果」的直接原因之一。
+     */
+    internal var remoteSearchDebounceJob: Job? = null
 
 
     // ---------------------------------------------------------------- 下拉刷新（按页面拆分）

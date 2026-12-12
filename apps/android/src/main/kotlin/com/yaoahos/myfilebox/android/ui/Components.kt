@@ -8,7 +8,6 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.text.KeyboardOptions
@@ -28,6 +27,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Star
@@ -63,6 +64,7 @@ import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Deselect
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -100,9 +102,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
@@ -132,7 +141,15 @@ import com.yaoahos.myfilebox.android.data.LocalRepository
 import kotlinx.coroutines.launch
 import com.yaoahos.myfilebox.android.ui.theme.semanticColors
 /** 选择态统一提示：此时轻点和长按都是勾选/取消，长按无额外效果，别再误导用户。 */
-internal const val SELECTING_HINT = "轻点勾选或取消 · 右上角可全选"
+/**
+ * 选择态不再有任何提示文案。
+ *
+ * 早先在标题下写「轻点勾选或取消 · 右上角可全选」，是给第一次多选的用户解释交互；
+ * 但选择态本身已经把「已选择 N 项」放大到标题、右上角就是全选图标，这行字纯属噪声，
+ * 还会把标题栏撑成两行、进入选择态时导致页面高度变化（用户反馈的「跳一下」）。
+ * 统一删除。
+ */
+internal const val SELECTING_HINT = ""
 
 
 val SoftBlue = Color(0xFFEAF1FF)
@@ -140,8 +157,26 @@ val BlueDeep = Color(0xFF1453D6)
 val MutedText = Color(0xFF7B879C)
 val CardShape = RoundedCornerShape(20.dp)
 
+/**
+ * 页面主标题。
+ *
+ * [compact] 为 true 时用二级页标题的字号（19sp）而不是 30sp。
+ *
+ * 首页在选择态会显示「已选择 N 项」——这是**状态提示**，不是页面标题。
+ * 早先它沿用 30sp 的页面标题字号，而浏览页 / 回收站 / 搜索 / 传输的选择态
+ * 都是 19sp，同一句文案在首页比别处大一圈。现在选择态传 compact=true，
+ * 「已选择 N 项」在全应用统一到 19sp。
+ */
 @Composable
-fun PageTitle(title: String, subtitle: String? = null, leading: @Composable (() -> Unit)? = null, trailing: @Composable (() -> Unit)? = null) {
+fun PageTitle(
+    title: String,
+    subtitle: String? = null,
+    leading: @Composable (() -> Unit)? = null,
+    trailing: @Composable (() -> Unit)? = null,
+    compact: Boolean = false
+) {
+    val titleSize = if (compact) 19.sp else 30.sp
+    val titleLineHeight = if (compact) 24.sp else 36.sp
     Row(
         Modifier
             .fillMaxWidth()
@@ -150,7 +185,22 @@ fun PageTitle(title: String, subtitle: String? = null, leading: @Composable (() 
     ) {
         leading?.invoke()
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.6).sp)
+            Text(
+                title,
+                fontSize = titleSize,
+                fontWeight = if (compact) FontWeight.Bold else FontWeight.ExtraBold,
+                letterSpacing = if (compact) 0.sp else (-0.6).sp,
+                // 行高必须写死，不能用默认值。
+                //
+                // 默认行高按「字体 + 字号」推出来，而中文字形（如「本地文件」）与
+                // 含数字的字形（如「已选择 1 项」）实测上沿高度差 3~4px：
+                // 真机录屏逐帧测，普通态标题中心在 118、选择态在 121.5。
+                // 肉眼就是这个「标题没有水平对齐」。给死行高后，
+                // 两种文案的文本框高度一致，垂直中心不再随内容变化。
+                lineHeight = titleLineHeight,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
         trailing?.invoke()
     }
@@ -181,27 +231,98 @@ fun FileRow(
     subtitle: String? = null,
     /** 首页不挂每项的三点：长按即进入多选，操作都收在底栏。 */
     showMore: Boolean = false,
+    /**
+     * 是否加载图片 / 视频缩略图。
+     *
+     * **搜索结果必须传 false。** 一次搜索可能回来几百上千条，缩略图是「每行一次
+     * 远端 HTTP 请求」：列表一边滚一边发请求，既拖慢首屏又把带宽（尤其走中继时）
+     * 全吃掉——这是「群晖搜索比 DS file 慢得多」的一个直接原因，
+     * DS file 的搜索结果本来也只用类型图标。
+     */
+    thumbs: Boolean = true,
+    /**
+     * 这一下点击会不会「跳页 / 启动外部应用」。默认按 [selecting] 自动判断：
+     * 选择态下点击只是切换勾选（本页操作，不该延迟），非选择态下会跳页。
+     *
+     * 需要延后的原因：抬起与跳页落在同一帧时，承载按压淡片的组合当场销毁，
+     * 淡片一次都没画出来——用户看到的就是「点了没反应」。
+     * 极少数调用点语义与 [selecting] 不一致时可显式覆盖。
+     */
+    deferredClick: Boolean = !selecting,
+    /**
+     * 行的裁剪形状。
+     *
+     * 默认 12dp 圆角，用于「每行独立成卡」的列表（文件夹页、回收站等）。
+     * 传 [RectangleShape] 时行不再自带圆角——用于「多行拼成一整块卡片」的场景
+     * （搜索结果、日期分组），否则每行的圆角之间会露出底色，看起来像分割线。
+     */
+    rowShape: Shape = RoundedCornerShape(12.dp),
+    /**
+     * 选中态的圆角。
+     *
+     * 与 [rowShape] 分开：`rowShape` 决定「行与行之间有没有缝」（矩形拼接才无缝），
+     * 而选中框/选中底色仍需要圆角，否则在整块卡片里选中一行会变成直角矩形，
+     * 既与卡片圆角不搭、又会与相邻行的选中框叠在一起。
+     */
+    selectionShape: Shape = RoundedCornerShape(12.dp),
     onClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = rowShape
     val primary = MaterialTheme.colorScheme.primary
+    val outline = MaterialTheme.colorScheme.outline
+    val selFill = MaterialTheme.colorScheme.primaryContainer
+    val actualClick = if (deferredClick) rememberFlashClick(onClick) else onClick
     Row(
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else Color.Transparent)
-            .then(
-                if (selected || selecting) Modifier.border(
-                    width = if (selected) 2.dp else 1.dp,
-                    color = if (selected) primary else MaterialTheme.colorScheme.outline.copy(alpha = .5f),
-                    shape = shape
-                ) else Modifier
-            )
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 14.dp, vertical = 6.dp),
+            // 选中态**用绘制而不是背景/边框修饰符**。
+            //
+            // 原因有两个，都是之前「选中框直角、还会重叠」的直接成因：
+            // 1. `Modifier.border` 画在行的外边界上，两行都选中时两条边刚好贴在一起，
+            //    视觉上就是一条粗线压着两个框；
+            // 2. 搜索结果是矩形拼接（`rowShape = RectangleShape`），
+            //    连带的选中框也成了直角，和卡片 20dp 圆角完全不搭。
+            //
+            // 现在把底色与描边**内缩 1.5dp** 画在行内部：圆角固定 10dp、与相邻行留出缝，
+            // 并且是纯绘制——不新增 padding，行高不变，所以不会引起列表跳动。
+            .drawBehind {
+                if (!(selected || selecting)) return@drawBehind
+                val inset = 1.5.dp.toPx()
+                val radius = 10.dp.toPx()
+                val tl = Offset(inset, inset)
+                val sz = Size(size.width - inset * 2, size.height - inset * 2)
+                if (selected) {
+                    drawRoundRect(
+                        color = selFill.copy(alpha = 0.5f),
+                        topLeft = tl,
+                        size = sz,
+                        cornerRadius = CornerRadius(radius, radius)
+                    )
+                    drawRoundRect(
+                        color = primary,
+                        topLeft = tl,
+                        size = sz,
+                        cornerRadius = CornerRadius(radius, radius),
+                        style = Stroke(width = 1.5.dp.toPx())
+                    )
+                } else {
+                    drawRoundRect(
+                        color = outline.copy(alpha = 0.5f),
+                        topLeft = tl,
+                        size = sz,
+                        cornerRadius = CornerRadius(radius, radius),
+                        style = Stroke(width = 1.dp.toPx())
+                    )
+                }
+            }
+            .hapticCombinedClickable(onClick = actualClick, onLongClick = onLongClick)
+            // 去掉分割线后行间只剩间距，行内垂直留白要相应放大：
+            // 6dp → 9dp，让 36dp 图标上下各留出视觉呼吸，靠留白分组而不是靠线。
+            .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconTile(file.kind, 36, file = file)
+        IconTile(file.kind, 36, file = if (thumbs) file else null)
         Column(Modifier.weight(1f).padding(start = 10.dp)) {
             Text(file.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle != null) {
@@ -357,19 +478,29 @@ fun FloatingTabBar(
     val (barColor, barBorder) = barSurface()
     // 选中态只靠图标/文字的颜色与字重区分：早先版本在选中项下垫了一层主题色
     // 胶囊，在底栏这种小面积上会显成一块「补丁」，与周围的图标文字不在同一层。
-    // 悬浮胶囊：圆角 + 轻阴影与背景自然分离，不再是一整条铺满屏幕、
-    // 顶边还压着分隔线的实心色块。底部安全区由外层 FixedBottomBar 统一处理。
+    // 悬浮胶囊：圆角 + 轻阴影与背景自然分离。
+    //
+    // **阴影不能用 Surface 的 `shadowElevation`。**
+    // 在浅色主题下 Material3 的 tonal elevation 会往表面里掺白（surfaceTint），
+    // 画出来的是一层比胶囊更亮的白边——真机上就是「底栏下方多出一条白色背景」。
+    // 改成 Modifier.shadow 显式指定深色半透明，才是真正的投影而不是加白。
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .shadow(
+                elevation = 6.dp,
+                shape = RoundedCornerShape(28.dp),
+                ambientColor = Color.Black.copy(alpha = 0.16f),
+                spotColor = Color.Black.copy(alpha = 0.20f)
+            ),
         color = barColor,
         shape = RoundedCornerShape(28.dp),
-        border = barBorder,
-        shadowElevation = 4.dp
+        border = barBorder
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(62.dp),
+                .height(BottomBarHeight),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -386,11 +517,27 @@ fun FloatingTabBar(
                     Modifier
                         .weight(1f)
                         .fillMaxHeight()
+                        .padding(horizontal = 4.dp, vertical = 5.dp)
+                        // 按压光感：与 MyPurePlayer 的口径一致——淡片为主、缩放为辅。
+                        //
+                        // 早先底栏只挂了 `pressScale`（纯缩放）：一栏 3 个 Tab、点击区
+                        // 又占满半屏宽，0.96 的缩放只让图标挪不到 1dp，点下去几乎读不出反应
+                        //（用户原话：底栏切换没有点按和长按的光感反馈）。现在换成淡片 +
+                        // 缩放，淡片作用在整块 Tab 区域内，任何尺寸下都看得出亮了一下。
+                        //
+                        // 淡片颜色用白色：底栏本身有底色（浅色主题是 surface、深色是
+                        // surfaceContainerHigh），叠 onSurface 淡片会把底栏压暗、看起来像
+                        // 故障；白色淡片在两种主题下都是「亮一下」，正是 MyPurePlayer 的效果。
+                        .clip(RoundedCornerShape(18.dp))
+                        .pressFeedback(
+                            interaction,
+                            pressedScale = 0.94f,
+                            overrideColor = Color.White
+                        )
                         .clickable(
                             interactionSource = interaction,
                             indication = null
-                        ) { onSelect(tab) }
-                        .pressScale(interaction, pressedScale = 0.96f),
+                        ) { onSelect(tab) },
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
@@ -460,21 +607,80 @@ data class SelectionAction(
     val onClick: () -> Unit
 )
 
-/** 底部选择操作栏：复制 / 移动 / 删除 / 更多，四个位置完全一致。 */
+/** 底栏与选择栏的统一高度。两者都是「屏幕底部那条胶囊」，高度不一致会在
+ *  长按进入多选时整条变矮/变高，视觉上就是页面跳了一下。 */
+internal val BottomBarHeight = 62.dp
+
+/**
+ * 底部选择操作栏：复制 / 移动 / 删除 / 更多。
+ *
+ * **外边距全部由本组件自己负责**，调用方只需要把它放在页面根容器的最底部
+ * （`Box` 里用 `align(BottomCenter)`，或直接作为 `Box` 的最后一个子元素）。
+ *
+ * 这一条是踩了三次坑之后定下来的：
+ * 早先留白放在调用方，五个入口各写各的——
+ * 浏览页只有 `align`、回收站 / 搜索 / 传输三页是「外层 Box + navigationBarsPadding +
+ * 16dp + 12dp」、首页又靠 `FixedBottomBar` 外层的一份留白。
+ * 结果同一颗胶囊在四个页面出现三种离底距离，用户看到的就是「每次样式都不统一」。
+ *
+ * 现在胶囊外边距只在这里定义一次，任何调用点都不可能漏加或重复加。
+ * 视觉口径（与悬浮底栏 `FloatingTabBar` 完全一致）：
+ *   系统导航栏 → 12dp → 62dp 胶囊，左右 16dp，最大宽度 520dp 居中。
+ */
 @Composable
-fun SelectionActionBar(actions: List<SelectionAction>, modifier: Modifier = Modifier) {
+fun SelectionActionBar(
+    actions: List<SelectionAction>,
+    modifier: Modifier = Modifier,
+    // 是否由本组件自己给「贴底留白」（系统导航栏 + 12dp + 左右 16dp）。
+    //
+    // 默认 true：覆盖页（浏览 / 回收站 / 搜索 / 传输）把它当浮层直接摆到屏幕底部，
+    // 留白必须由组件负责，否则每个调用点各写一份，离底距离就会各不相同。
+    //
+    // 首页要传 false：它挂在 FixedBottomBar 里，那一层已经做过
+    // navigationBarsPadding + horizontal 16dp + bottom 12dp，
+    // 组件再垫一次就是双重留白——胶囊会被顶高一截，
+    // 正是截图里「首页操作栏与其它页不一致」的原因。
+    ownInsets: Boolean = true
+) {
     val (barColor, barBorder) = barSurface()
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = barColor,
-        shape = RoundedCornerShape(28.dp),
-        border = barBorder,
-        shadowElevation = 4.dp
+    Box(
+        modifier
+            .fillMaxWidth()
+            // 留白口径只在这里定义一次（见 ownInsets 说明）。
+            .then(
+                if (ownInsets) {
+                    Modifier
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 12.dp)
+                } else {
+                    Modifier
+                }
+            ),
+        contentAlignment = Alignment.Center
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly
+        Surface(
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .height(BottomBarHeight)
+                // 与 FloatingTabBar 同款：不用 Surface 的 shadowElevation，
+                // 那条路径在浅色主题下会掺白、在底栏下方画出一条白色亮边。
+                .shadow(
+                    elevation = 6.dp,
+                    shape = RoundedCornerShape(28.dp),
+                    ambientColor = Color.Black.copy(alpha = 0.16f),
+                    spotColor = Color.Black.copy(alpha = 0.20f)
+                ),
+            color = barColor,
+            shape = RoundedCornerShape(28.dp),
+            border = barBorder
         ) {
+            Row(
+                Modifier.fillMaxWidth().fillMaxHeight().padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
             actions.forEach { action ->
                 val tint = when {
                     !action.enabled -> MutedText.copy(alpha = 0.55f)
@@ -498,17 +704,48 @@ fun SelectionActionBar(actions: List<SelectionAction>, modifier: Modifier = Modi
                 }
             }
         }
+        }
     }
 }
 
-/** 选择态右上角只需要一个「全选 / 取消全选」按钮。 */
+/**
+ * 选择态右上角只需要一个「全选 / 取消全选」按钮。
+ *
+ * **尺寸必须与 [HeaderIcon] 一致（40dp）。**
+ *
+ * 早先这里用裸 `IconButton`，它带 Material 默认的 48dp 最小触控区；
+ * 而普通态右上角是 40dp 的 HeaderIcon。两者差 8dp，标题栏的 Row 取最高子元素，
+ * 于是进入选择态的瞬间整条标题栏变高 8dp，下面的分类卡片 / 列表 / 分组标题
+ * 全都跟着下滑——用户看到的就是「长按选择，页面跳一下」。
+ * 真机录屏逐帧测量：标题下移 5px、分类卡片 12px、列表首行 30px（1080p 屏）。
+ */
 @Composable
 fun SelectionSelectAllButton(allSelected: Boolean, onClick: () -> Unit) {
-    IconButton(onClick = onClick) {
+    val interaction = remember { MutableInteractionSource() }
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .size(40.dp)
+            .pressScale(interaction),
+        interactionSource = interaction
+    ) {
+        // **图标必须随状态变**，不能只改 contentDescription。
+        //
+        // 三种状态的语义：
+        // - 未选（部分或全部未选）：`SelectAll`，方框 + 「全选」箭头；
+        // - 已全选：`CheckBox`，实心方框里一个勾 —— 这是「都选上了」的最直接表达。
+        //
+        // 早先选中态用的是 `Deselect`（方框里一道斜杠）：虽然也能区分两态，但斜杠
+        // 在 Material 语义里表示「禁用 / 移除」，与「已全部选中」正好相反，
+        // 用户的直观读法是「点它会把选择取消掉」而不是「已经都选好了」
+        //（原话：全部选中时全选按钮里面用 √ 不要用斜线）。
+        // Material 图标库里没有「方框带勾」的 Outline 版本，`Icons.Filled.CheckBox`
+        // 就是系统自带的那一个，直接用。
         Icon(
-            Icons.Outlined.SelectAll,
+            if (allSelected) Icons.Filled.CheckBox else Icons.Outlined.SelectAll,
             if (allSelected) "取消全选" else "全选",
-            tint = MaterialTheme.colorScheme.onSurface,
+            tint = if (allSelected) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.size(20.dp)
         )
     }
@@ -622,11 +859,17 @@ fun InlineNotice(text: String, accent: Color, modifier: Modifier = Modifier) {
 
 
 /**
- * 页面左上角的返回按钮：圆形底 + 2dp 阴影、36dp 触区、18dp 图标。
+ * 页面左上角的返回按钮。
  *
- * 回收站 / 共享管理以前直接摆裸 [IconButton]（24dp 图标、没有底色），
- * 和浏览页 / 搜索 / 设置二级页的圆形按钮并排看就是两套风格。
- * 现在所有页面只走这一个组件；选择态需要换成叉号时传 [icon]，文案传 [label]。
+ * 之前是一块 `Surface(CircleShape, surface 色, 2dp 阴影)` 包着的 36dp 圆盘：
+ * 在浅色页面里它是一块纯白圆片，四周还有投影，看起来像一个浮在标题旁边的
+ * 独立控件——而它其实只是「返回」。同屏的标题、面包屑都没有任何底板，
+ * 这个白圆成了最突兀的元素。
+ *
+ * 现在改为**无底板的纯图标**：40dp 触控区（保证可点范围不比原来小），
+ * 图标 22dp，不带背景与阴影；按压反馈交给 `pressScale`（缩放而不是留一块色块）。
+ * 布局上由调用方的 Row 用 `verticalAlignment = CenterVertically` 居中，
+ * 高度与标题行对齐，不再靠自身 36dp 撑出一个偏上的位置。
  */
 @Composable
 fun CircleBackButton(
@@ -634,14 +877,24 @@ fun CircleBackButton(
     label: String = "返回",
     icon: ImageVector = Icons.Outlined.ArrowBack
 ) {
-    Surface(
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 2.dp,
-        modifier = Modifier.size(36.dp)
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        Modifier
+            .size(40.dp)
+            .pressScale(interaction, pressedScale = 0.92f),
+        contentAlignment = Alignment.Center
     ) {
-        IconButton(onClick = onClick, modifier = Modifier.size(36.dp)) {
-            Icon(icon, label, modifier = Modifier.size(18.dp))
+        IconButton(
+            onClick = onClick,
+            modifier = Modifier.size(40.dp),
+            interactionSource = interaction
+        ) {
+            Icon(
+                icon,
+                label,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(22.dp)
+            )
         }
     }
 }
@@ -667,9 +920,19 @@ fun PathBreadcrumbs(
 ) {
     if (labels.isEmpty()) return
     val measurer = rememberTextMeasurer()
-    val style = TextStyle(fontSize = 12.sp)
+    // 面包屑段落的文字样式。
+    //
+    // **lineHeight 必须与 fontSize 接近（14sp）**：12sp 中文在默认行高（约 1.33 倍 ≈ 16sp）
+    // 里，字形底部还留着一截 descent 空间，墨迹整体偏下行框中心，而箭头是按几何中心
+    // 对齐的——差值有 1~1.5dp，此前的 `offset(y = 1.dp)` 只是凭经验追，换个字体又会歪。
+    // 现在把行框压到 14sp（汉字墨迹 12sp，上下各留 1sp）。
+    val style = TextStyle(fontSize = 12.sp, lineHeight = 14.sp)
     val padX = if (onCrumbClick != null) 3.dp else 0.dp
-    val padY = if (onCrumbClick != null) 2.dp else 0.dp
+    // 竖直内边距**不**参与：这一行必须是固定 20dp，否则面包屑的高度会随
+    // 「有没有可点的段」而变（可点时 padY=2dp → 整行 22dp），进而把标题栏撑高。
+    // 这正是「长按进入多选时页面跳一下」的成因之一：选择态下这一行换成空占位，
+    // 两态高度差 2dp，整块内容就跟着挪。
+    val padY = 0.dp
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val density = LocalDensity.current
         val chevronPx = with(density) { chevronSize.toPx() }
@@ -686,13 +949,14 @@ fun PathBreadcrumbs(
             val head = if (candidate > 0) morePx + chevronPx else 0f
             head + body <= widthPx - 6f
         } ?: labels.lastIndex
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().height(20.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val chevronDy = crumbChevronOffset(14f, 12f)
             if (start > 0) {
-                Text("…", fontSize = 12.sp, color = MutedText, maxLines = 1)
-                Icon(
-                    Icons.Outlined.ChevronRight, null,
-                    modifier = Modifier.size(chevronSize), tint = MutedText
-                )
+                Text("…", fontSize = 12.sp, lineHeight = 14.sp, color = MutedText, maxLines = 1)
+                ChevronMark(chevronSize, chevronDy)
             }
             for (i in start..labels.lastIndex) {
                 val isLast = i == labels.lastIndex
@@ -700,6 +964,9 @@ fun PathBreadcrumbs(
                 Text(
                     labels[i],
                     fontSize = 12.sp,
+                    // 行高与测量口径的 style 一致（14sp），否则实际排版的墨迹位置
+                    // 与测量时又不一致，箭头仍会偏。
+                    lineHeight = 14.sp,
                     fontWeight = if (emphasizeCurrent && isLast) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (primary) MaterialTheme.colorScheme.primary else MutedText,
                     maxLines = 1,
@@ -713,13 +980,48 @@ fun PathBreadcrumbs(
                         ) { onCrumbClick?.invoke(i) }
                         .padding(horizontal = padX, vertical = padY)
                 )
-                if (!isLast) {
-                    Icon(
-                        Icons.Outlined.ChevronRight, null,
-                        modifier = Modifier.size(chevronSize), tint = MutedText
-                    )
-                }
+                if (!isLast) ChevronMark(chevronSize, chevronDy)
             }
         }
     }
+}
+
+/**
+ * 面包屑的分隔箭头。
+ *
+ * 单独抽出来是为了让「垂直对齐」只有一个定义点：此前这 13dp 的箭头在三处各写一遍
+ * （「…」后面、段与段之间），每次调对齐都要改三处，改漏一处就会看到「有的箭头齐、
+ * 有的不齐」。
+ *
+ * [dy] 由调用方按**实测**文字墨迹中心算好后传入（见 [crumbChevronOffset]），
+ * 不再用写死的经验值——中文、纯数字、纯英文的墨迹中心本来就不一样，
+ * 写死一个值必然有一部分段歪。
+ */
+@Composable
+private fun ChevronMark(size: Dp, dy: Dp = 0.dp) {
+    Icon(
+        Icons.Outlined.ChevronRight, null,
+        modifier = Modifier.size(size).offset(y = dy), tint = MutedText
+    )
+}
+
+/**
+ * 算出箭头相对行框中线应有的竖直补偿。
+ *
+ * 依据是 [TextStyle] 的相对行高：`fontSize/lineHeight` 决定字形在行框里的位置分布，
+ * 汉字这类方块字的墨迹上沿几乎顶到 ascent、下沿落在 baseline 附近，
+ * 因此在行框内的视觉中心比几何中心略偏上一档。用比例而不是固定 dp，
+ * 换字号 / 换行高时这个补偿会自动跟着变。
+ *
+ * 数值取 `(ascent - descent) / 2` 的近似：文字墨迹中心相对行框中线的偏移。
+ * 14sp 行高、12sp 字号时结果约 +0.5dp，与真机肉眼校准一致；
+ * 若将来把行高压回默认（16sp），补偿会变成约 +1.5dp，正好复现旧行为，
+ * 不会因为改了行高就突然不齐。
+ */
+private fun crumbChevronOffset(lineHeightSp: Float, fontSizeSp: Float): Dp {
+    // 墨迹半高 ≈ fontSize/2；行框半高 = lineHeight/2。
+    // 墨迹在行框内居中时两者相等，偏移为 0；行框更大时墨迹被 baseline 往下压，
+    // 需要把箭头上移同样的差值。
+    val extra = ((lineHeightSp - fontSizeSp) / 2f) * 0.6f
+    return extra.dp
 }

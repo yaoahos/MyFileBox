@@ -95,8 +95,28 @@ internal fun AppViewModel.toggleSelected(file: FileEntry) {
     }
 
 
+    /**
+     * **退出选择态**：勾选与「处于选择态」一起清掉。
+     *
+     * 只有返回（系统返回 / 左边缘侧滑 / 标题左侧返回箭头）才该调它。
+     * 清空勾选但不退出选择态是另一件事，见 [deselectAllInBrowser]。
+     */
 internal fun AppViewModel.clearSelection() {
         state = state.copy(selected = emptySet(), selectionActive = false)
+    }
+
+
+    /**
+     * **只清空勾选**，仍留在选择态（全选按钮的「取消全选」用它）。
+     *
+     * 早先取消全选直接调 [clearSelection]，连选择态一起退掉：用户点右上角的
+     * 「取消全选」，整页跳回普通态、底栏也复位——他只是想反悔重新挑几项，
+     * 却被踢出了选择模式，得再长按一次才能继续。
+     * 现在勾选清零、选择态保留，可以接着逐个点选。
+     */
+internal fun AppViewModel.deselectAllInBrowser() {
+        if (state.selected.isEmpty()) return
+        state = state.copy(selected = emptySet())
     }
 
 
@@ -122,7 +142,12 @@ internal fun AppViewModel.toggleSearchSelected(file: FileEntry) {
     }
 
 
-    /** 全选 / 取消全选：ids 由界面按「当前可见结果」算好传进来（含排序后的列表）。 */
+    /**
+     * 搜索结果的全选 / 取消全选：ids 由界面按「当前可见结果」算好传进来（含排序后的列表）。
+     *
+     * 取消全选只清勾选、保持选择态——与浏览页 / 首页 / 回收站同一口径
+     *（用户原话：取消全选是清空选择，不是退出选择状态）。
+     */
 internal fun AppViewModel.setSearchSelection(ids: Set<String>) {
         val deselectAll = ids.isEmpty() || state.searchSelected.containsAll(ids)
         state = state.copy(
@@ -132,17 +157,12 @@ internal fun AppViewModel.setSearchSelection(ids: Set<String>) {
     }
 
 
+    /** **退出搜索页的选择态**（返回用）：勾选与选择态一起清。 */
 internal fun AppViewModel.clearSearchSelection() {
         state = state.copy(searchSelected = emptySet(), searchSelecting = false)
     }
 
 
-internal fun AppViewModel.selectAll() {
-        state = state.copy(
-            selected = browserVisibleIds(),
-            selectionActive = true
-        )
-    }
 
 
     /** 取消全选只清空勾选，不退出选择模式，方便继续逐个点选。 */
@@ -183,7 +203,7 @@ internal fun AppViewModel.homeIdsWith(name: String, ext: String): Set<String> {
     }
 
 
-internal fun AppViewModel.homeAllIds(): Set<String> = homeIdsWith(state.nameFilter, state.extensionFilter)
+internal fun AppViewModel.homeAllIds(): Set<String> = homeIdsWith(state.homeNameFilter, state.homeExtensionFilter)
 
 
 internal fun AppViewModel.toggleHomeSelected(id: String) {
@@ -193,15 +213,29 @@ internal fun AppViewModel.toggleHomeSelected(id: String) {
     }
 
 
+    /** **退出首页的选择态**（返回用）：勾选与选择态一起清。 */
 internal fun AppViewModel.clearHomeSelection() {
         state = state.copy(homeSelected = emptySet(), homeSelecting = false)
     }
 
 
+    /**
+     * **只清空首页勾选**，仍留在选择态（全选按钮的「取消全选」用它）。
+     *
+     * 与浏览页 [deselectAllInBrowser] 同一口径：取消全选不等于退出选择模式。
+     */
+internal fun AppViewModel.deselectAllOnHome() {
+        if (state.homeSelected.isEmpty()) return
+        state = state.copy(homeSelected = emptySet())
+    }
+
+
 internal fun AppViewModel.toggleHomeSelectAll() {
         val all = homeAllIds()
+        val allChosen = all.isNotEmpty() && state.homeSelected.containsAll(all)
+        // 取消全选只清勾选、保持选择态（见 deselectAllOnHome 的注释）。
         state = state.copy(
-            homeSelected = if (all.isNotEmpty() && state.homeSelected.containsAll(all)) emptySet() else all,
+            homeSelected = if (allChosen) emptySet() else all,
             homeSelecting = true
         )
     }
@@ -362,10 +396,6 @@ internal fun AppViewModel.favoriteSynoSelected() {
 
 
     /** 单条群晖收藏（文件操作面板入口）：文件夹同步官方接口，文件记本机 key。 */
-internal fun AppViewModel.favoriteSynoSingle(file: FileEntry) {
-        state = state.copy(selected = setOf(file.id))
-        favoriteSynoSelected()
-    }
 
 
     /** 收藏选中项：全部已收藏时执行取消收藏。 */
@@ -642,8 +672,11 @@ internal suspend fun AppViewModel.renewSynoSession(force: Boolean = false): Bool
                 return@withContext tryLogin(QuickConnectEndpoint(parsed.baseUrl, parsed.display))
             }
             // 切网后先试内置中继：3 秒可达就直接登录，省掉整套解析
-            // （Serv.php + 直连探测 4s + 中继探测 8s，占总等待的绝大部分）。
-            if (networkRecentlyChanged) {
+            //（Serv.php + 直连探测 4s + 中继探测 8s，占总等待的绝大部分）。
+            // 但只在**不在局域网**时这么做：回到家 WiFi 时中转照样可达，抢先用它登录，
+            // 后面整段下载就都在走中转（比 LAN 直连慢一个量级）。这里宁可多等几秒，
+            // 让下面的候选列表把局域网直连排在最前面。
+            if (networkRecentlyChanged && !onLanTransport()) {
                 dsm.fastRelayCandidate(parsed.host)?.let { fast ->
                     tryLogin(fast)?.let { return@withContext it }
                 }
@@ -659,6 +692,8 @@ internal suspend fun AppViewModel.renewSynoSession(force: Boolean = false): Bool
 
     /** 所有群晖上传（新建文件 / 上传文件 / 上传文件夹）统一走这里，带会话失效重试。 */
 internal suspend fun AppViewModel.uploadSynoWithRetry(file: File, dest: String, name: String = file.name): Boolean {
+        // 与下载同一口径：切过网时先把通道修好，否则整个文件都会走中转上传。
+        repairChannelIfNeeded()
         if (state.session?.let { dsm.upload(it, file, dest, name) } == true) return true
         if (!renewSynoSession()) return false
         return state.session?.let { dsm.upload(it, file, dest, name) } ?: false
@@ -856,7 +891,9 @@ internal fun AppViewModel.uploadLocalFolderToCurrent(dirPath: String) {
 internal fun AppViewModel.unfavorite(file: FileEntry) {
         val keys = favoriteKeysOf(file)
         val path = file.path.trimEnd('/')
-        val synoFolder = state.browser?.ctx == FileContext.SYNO && file.isFolder && path.isNotBlank()
+        // 归属按路径判，不按当前页面：收藏页混排两种来源，用 browser.ctx 会漏删服务器收藏，
+        // 结果就是「点了取消、刷新又回来」——用户看到星标一会儿有一会儿没。
+        val synoFolder = file.isFolder && path.isNotBlank() && isSynoEntry(file)
 
         fun commit() {
             state = state.copy(
@@ -1188,13 +1225,6 @@ internal fun AppViewModel.synoRecycleRecordOf(entry: FileEntry): RecycleItem? {
 
 
     /** 拉一份群晖回收站列表（含删除单元合并），并把已消失的记录从索引里清掉。 */
-internal suspend fun AppViewModel.freshSynoRecycleItems(): List<RecycleItem> {
-        val items = state.session?.let {
-            dsm.listRecycleBin(it, state.shares.map { s -> s.path }, tracked = synoRecycleIndex.all())
-        }.orEmpty()
-        pruneSynoRecycleIndex(items)
-        return items
-    }
 
 
     /** 列表为空且带错误 = 拉取失败，绝不能拿空列表把索引清光。 */
@@ -1259,15 +1289,33 @@ internal fun AppViewModel.shareFiles(files: List<FileEntry>) {
 internal fun AppViewModel.setFilters(name: String, extensions: String) {
         val n = name.trim()
         val e = extensions.trim()
-        if (n == state.nameFilter && e == state.extensionFilter) return
+        // **写哪一套字段，取决于打开对话框的是哪一页。**
+        //
+        // 首页与浏览页共用同一个筛选对话框，但作用域不同：
+        // 首页筛「根目录这一层」，浏览页筛「当前目录」。早先两者共用一套字段，
+        // 于是进目录时 `pushBrowser` 清空筛选把首页的也清了（用户录屏：
+        // 首页筛 pic → 进 Pictures → 返回后筛选条消失、列表变回 12 项）。
+        // 没有浏览页（在首页）就写 home*，否则写浏览页那套。
+        val atHome = state.browser == null
+        if (atHome && n == state.homeNameFilter && e == state.homeExtensionFilter) return
+        if (!atHome && n == state.browser?.nameFilter && e == state.browser?.extensionFilter) return
         // 筛选一变，被筛掉的条目必须退出勾选：否则「已选择 N 项」里混着一堆看不见的文件，
         // 接下来的删除 / 移动会把它们一起带走——这正是用户反馈「筛选后全选还是全选全部」的根。
-        state = state.copy(
-            nameFilter = n,
-            extensionFilter = e,
-            selected = state.selected.intersect(visibleIdsIn(state.browser?.items.orEmpty(), n, e)),
-            homeSelected = state.homeSelected.intersect(homeIdsWith(n, e))
-        )
+        state = if (atHome) {
+            state.copy(
+                homeNameFilter = n,
+                homeExtensionFilter = e,
+                homeSelected = state.homeSelected.intersect(homeIdsWith(n, e))
+            )
+        } else {
+            // 写进当前这一页自己的 BrowserState：返回栈里那份随页面一起留着，
+            // 退回来时筛选自动恢复（见 BrowserState 里字段的说明）。
+            state.copy(
+                browser = state.browser?.copy(nameFilter = n, extensionFilter = e),
+                selected = state.selected.intersect(visibleIdsIn(state.browser?.items.orEmpty(), n, e)),
+                homeSelected = state.homeSelected.intersect(homeIdsWith(n, e))
+            )
+        }
     }
 
 
@@ -1282,30 +1330,58 @@ internal fun AppViewModel.visibleIdsIn(items: List<FileEntry>, name: String, ext
 
     /** 当前浏览页可见条目的 id：全选 / 取消全选都按它算，筛选因此对全选生效。 */
 internal fun AppViewModel.browserVisibleIds(): Set<String> =
-        visibleIdsIn(state.browser?.items.orEmpty(), state.nameFilter, state.extensionFilter)
+        visibleIdsIn(state.browser?.items.orEmpty(), state.activeNameFilter, state.activeExtensionFilter)
 
 
     /** 当前浏览页的可见条目是否已全部选中（全选按钮据此显示「全选 / 取消全选」）。 */
-internal fun AppViewModel.browserAllSelected(): Boolean {
-        val visible = browserVisibleIds()
-        return visible.isNotEmpty() && state.selected.containsAll(visible)
-    }
 
 
     /** 设置当前页面的名称筛选词（空串 = 取消筛选）。 */
 internal fun AppViewModel.setNameFilter(text: String) {
         val q = text.trim()
-        if (q == state.nameFilter) return
-        state = state.copy(nameFilter = q)
-    }
-
-
-internal fun AppViewModel.clearNameFilter() {
-        if (state.nameFilter.isNotEmpty() || state.extensionFilter.isNotEmpty()) {
-            state = state.copy(nameFilter = "", extensionFilter = "")
+        if (state.browser == null) {
+            if (q == state.homeNameFilter) return
+            state = state.copy(homeNameFilter = q)
+        } else {
+            if (q == state.browser?.nameFilter) return
+            state = state.copy(browser = state.browser?.copy(nameFilter = q))
         }
     }
 
 
+internal fun AppViewModel.clearNameFilter() {
+        // 按当前页面清对应那一套：首页与浏览页的筛选作用域不同，不能互相清。
+        if (state.browser == null) {
+            if (state.homeNameFilter.isNotEmpty() || state.homeExtensionFilter.isNotEmpty()) {
+                state = state.copy(homeNameFilter = "", homeExtensionFilter = "")
+            }
+        } else if (state.browser?.nameFilter.orEmpty().isNotEmpty() ||
+            state.browser?.extensionFilter.orEmpty().isNotEmpty()
+        ) {
+            // 只清当前这一页自己的：退回去时前一页那份筛选还在。
+            state = state.copy(
+                browser = state.browser?.copy(nameFilter = "", extensionFilter = "")
+            )
+        }
+    }
+
+
+    /** 打开筛选对话框（浏览页 / 首页 / 收藏页共用）。 */
+internal fun AppViewModel.openFilterDialog() {
+        if (!state.filterDialogOpen) state = state.copy(filterDialogOpen = true)
+    }
+
+
+    /**
+     * 关闭筛选对话框。返回键在「对话框层」调它。
+     *
+     * **只关对话框，不动筛选条件**：用户按返回通常是想退出这一个弹层，
+     * 而不是放弃已经生效的筛选。要放弃得自己点对话框里的「清除」。
+     */
+internal fun AppViewModel.closeFilterDialog() {
+        if (state.filterDialogOpen) state = state.copy(filterDialogOpen = false)
+    }
+
+
     /** 当前筛选词；界面直接读 state.nameFilter 过滤，这里只供需要判定的逻辑用。 */
-internal fun AppViewModel.matchesFilter(name: String): Boolean = nameMatchesFilter(name, state.nameFilter)
+internal fun AppViewModel.matchesFilter(name: String): Boolean = nameMatchesFilter(name, state.activeNameFilter)

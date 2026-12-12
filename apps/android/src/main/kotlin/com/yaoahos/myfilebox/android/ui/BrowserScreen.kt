@@ -1,6 +1,5 @@
 package com.yaoahos.myfilebox.android.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -192,7 +191,12 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
     // 上传文件 / 上传文件夹统一走应用内同一套文件树（清单 12）：风格一致、都能进目录。
     var showUploadFiles by remember { mutableStateOf(false) }
     var showUploadFolder by remember { mutableStateOf(false) }
-    val selecting = state.selectionActive || state.selected.isNotEmpty()
+    // 与 performBack 共用同一判定：处于选择态（含残留勾选）即视为选择态，
+    // 左上角返回箭头据此走「退出选择」而不是「退页面」。
+    val selecting = shouldExitSelectionOnBack(state.selectionActive, state.selected.size)
+    // 底部安全距离在这里**取一次值**：bottomBarClearance() 是 @Composable，
+    // 不能直接写在 PaddingValues(...) 这样的普通参数位里（那样会编译报错）。
+    val bottomClearance = bottomBarClearance()
     val favoritesPage = browser.title == "收藏"
 
     // 收藏页的条目来自不同目录，只显示名字会分不清「Temp」到底是哪个共享下的。
@@ -209,11 +213,12 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
     // 清单 1（3.1.0）：所有文件不再给三点按钮，FileActionSheet 已删除；操作走长按多选。
     val rowShowMore = false
     // 名称 / 后缀筛选作用在「这一屏」：展示、勾选、全选都只认筛出来的条目。
-    val filtering = state.nameFilter.isNotBlank() || state.extensionFilter.isNotBlank()
-    val shownItems = remember(browser.items, state.nameFilter, state.extensionFilter) {
+    // 筛选读**这一页自己的** BrowserState：每层目录各记一份，返回时自动恢复那一层的。
+    val filtering = browser.nameFilter.isNotBlank() || browser.extensionFilter.isNotBlank()
+    val shownItems = remember(browser.items, browser.nameFilter, browser.extensionFilter) {
         if (!filtering) browser.items
         else browser.items.filter {
-            itemMatchesFilter(it.name, it.isFolder, state.nameFilter, state.extensionFilter)
+            itemMatchesFilter(it.name, it.isFolder, browser.nameFilter, browser.extensionFilter)
         }
     }
     // 全选按钮的状态按可见条目算：筛选生效时，勾选筛出来的那些就算「已全选」。
@@ -222,7 +227,18 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
     val dateGroups = remember(shownItems) { recentFileGroups(shownItems) }
     var dateGroupsVisible by remember(shownItems) { mutableStateOf(3) }
 
-    BackHandler(enabled = selecting) { vm.clearSelection() }
+    // **本页不再注册任何 BackHandler。**
+    //
+    // 系统返回（按键 / 手势 / 预测式返回）的唯一决策点是 AppRoot 的 `performBack`，
+    // 它由 PageHost 的 BackHandler 与左边缘侧滑共用。以前这里还注册过一条
+    // 「选择态 / 筛选」的 BackHandler，看起来是「双保险」，实际是两套逻辑：
+    //   - PageHost 那条先注册、页面这条后注册（后注册者优先），两者交替生效，
+    //     层级稍有出入就出现「这次先退选择、下次直接退页面」的随机行为；
+    //   - 更糟的是左边缘侧滑走的是 `edgeBack → currentOnBack`，**完全不经过页面内的
+    //     BackHandler**，同一次滑动在两条路径上的结果不一样。
+    // 用户反馈「返回还是有问题，没有按照先取消选择状态的顺序执行」就来自这里。
+    // 现在层级只在 performBack 里定义一次，本页不参与决策。
+    val filterActive = browser.nameFilter.isNotBlank() || browser.extensionFilter.isNotBlank()
 
     Box(
         Modifier
@@ -231,14 +247,6 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
             // 稳定的状态栏高度：点文件启动外部应用时 statusBars insets 会瞬时抖小，
             // 直接读 insets 会让整页上移约 40px 再跳回（真机录屏实测）。
             .padding(top = rememberStableStatusBarTop())
-            .pointerInput(selecting) {
-                if (selecting) {
-                    detectHorizontalDragGestures { change, _ ->
-                        change.consume()
-                        vm.clearSelection()
-                    }
-                }
-            }
     ) {
         // 下拉刷新包住整个页面（含标题 / 面包屑）：从屏幕任意位置下拉都能刷新，
         // 不再出现「只有列表那半屏能下拉」。
@@ -250,8 +258,23 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
         ) {
         Column(Modifier.fillMaxSize().pullRefreshArea()) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                // 整行钉死 40dp，与左侧 CircleBackButton 的触控区等高。
+                //
+                // 不钉死时 Row 高度由最高子元素决定：普通态右侧有排序 / 视图 /
+                // 「更多」三组操作，其中 IconButton 带 Material 默认 48dp 最小触控区，
+                // 把整行撑到 48dp；选择态只剩一个 40dp 全选按钮，行高回落到 40dp。
+                // 行高一变，`CenterVertically` 的基准就变，标题在两种状态下
+                // 垂直位置差 4~8dp——真机截图里「已选择 1 项」看着比「Backup」偏上。
+                // 用 heightIn(min) 而不是 height：普通态面包屑需要更多高度，
+                // 钉死会让它被裁掉；这里只保证「不低于 40dp」，两种状态都不小于按钮。
+                // **钉死行高**：标题 24dp + 第二行 20dp = 44dp。
+                //
+                // 只用 heightIn(min) 挡不住 48dp 的 IconButton（48 > 44），普通态行高
+                // 会被撑到 48dp，选择态回落 44dp，一进选择整条标题栏就矮 4dp。
+                // 现在内容高度固定、子控件也统一 40dp，两种状态逐像素一致。
+                Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Start
             ) {
                 CircleBackButton(
                     onClick = { if (selecting) vm.clearSelection() else vm.backFromBrowser() },
@@ -263,17 +286,19 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                         if (selecting) "已选择 ${state.selected.size} 项" else browser.title,
                         fontSize = 19.sp,
                         fontWeight = FontWeight.Bold,
+                        // 行高写死 24sp：中文与含数字字形的默认行高差 2~4px，
+                        // 不固定会让两种状态的标题垂直中心不一致。
+                        lineHeight = 24.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (selecting) {
-                        Text(
-                            SELECTING_HINT,
-                            fontSize = 12.sp,
-                            color = MutedText,
-                            maxLines = 1
-                        )
-                    } else {
+                    // 面包屑**两态都显示**，选择态不再挖空。
+                    //
+                    // 挖空的代价是「一进选择，当前位置就消失」，用户不知道自己
+                    // 正在哪一层里勾选（用户明确要求：选择时能不消失就不消失）。
+                    // 这一行本来就是固定 20dp 的 Box，两种状态都占同样的高度，
+                    // 所以显示内容不需要任何位移代价。
+                    run {
                         val moduleLabel = when (browser.ctx) {
                             FileContext.LOCAL -> MODULE_LABEL_LOCAL
                             FileContext.SYNO -> MODULE_LABEL_SYNO
@@ -344,14 +369,26 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                             sortKey = vm.sortKeyFor(sortTabKey),
                             sortDir = vm.sortDirFor(sortTabKey),
                             onPick = { key, dir -> vm.setSort(key, dir, sortTabKey) },
-                            showSize = true
+                            showSize = true,
+                            // 选择态下不能换排序：换一次排序条目就整体重排，
+                            // 用户勾选到一半会看见打勾的位置跳走。
+                            enabled = !selecting
                         )
                     }
-                    IconButton(onClick = { vm.toggleViewFor(browser.ctx) }) {
+                    // 尺寸必须 40dp：这是标题栏里的控件，裸 IconButton 带 Material
+                    // 默认 48dp 最小触控区，会把整行撑到 48dp；选择态只有 40dp 的全选按钮，
+                    // 行高回落 → 整条标题栏矮 4dp，列表跟着上移，看起来就是「选择时跳一下」。
+                    // 选择态下也不给切视图：宫格↔列表会把整个列表重排，勾选位置跟着跳。
+                    IconButton(
+                        onClick = { vm.toggleViewFor(browser.ctx) },
+                        enabled = !selecting,
+                        modifier = Modifier.size(40.dp)
+                    ) {
                         Icon(
                             if (vm.viewModeFor(browser.ctx) == "grid") Icons.Outlined.ViewList else Icons.Outlined.GridView,
                             if (vm.viewModeFor(browser.ctx) == "grid") "列表" else "宫格",
-                            tint = MaterialTheme.colorScheme.onSurface,
+                            tint = if (!selecting) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
                             modifier = Modifier.size(21.dp)
                         )
                     }
@@ -497,7 +534,7 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                         filtering -> EmptyState(
                             icon = Icons.Outlined.Folder,
                             title = "没有匹配的项目",
-                            message = filterSummary(state.nameFilter, state.extensionFilter),
+                            message = filterSummary(browser.nameFilter, browser.extensionFilter),
                             actionLabel = "清除筛选",
                             onAction = vm::clearNameFilter
                         )
@@ -543,7 +580,13 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                 } else if (vm.viewModeFor(browser.ctx) == "grid") {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(4),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = if (selecting) 96.dp else 24.dp),
+                        contentPadding = PaddingValues(
+                            start = 16.dp, end = 16.dp, top = 8.dp,
+                            // 底部必须留出「悬浮操作栏 / 底栏」的完整高度。
+                            // 早先写死 96dp，漏掉了系统导航栏（三键导航 48dp），
+                            // 差 26dp → 最后一行被操作栏压住半截。
+                            bottom = if (selecting) bottomClearance else 24.dp
+                        ),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -610,7 +653,12 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                         }
                     }
                 } else {
-                    LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = if (selecting) 96.dp else 24.dp)) {
+                    LazyColumn(
+                        contentPadding = PaddingValues(
+                            start = 16.dp, end = 16.dp, top = 8.dp,
+                            bottom = bottomClearance
+                        )
+                    ) {
                         if (browser.groupByDate) {
                             dateGroups.take(dateGroupsVisible).forEach { (label, files) ->
                                 item(key = "header-$label") { RecentGroupHeader(label) }
@@ -722,6 +770,8 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                     SelectionAction(Icons.Outlined.Delete, "删除", enabled = hasSelection, danger = true) { vm.deleteSelected() },
                     SelectionAction(Icons.Outlined.MoreHoriz, "更多", enabled = hasSelection) { showMore = true }
                 ),
+                // 外边距由 SelectionActionBar 自己定义（含 navigationBarsPadding + 12dp），
+                // 这里只负责把它钉在页面根 Box 的底部。
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         }
@@ -948,7 +998,8 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
     }
 }
 
-private fun sortLabel(key: String, dir: String): String {
+/** 排序摘要文案（「名称 · 升序」）。回收站等其它列表页共用同一口径。 */
+internal fun sortLabel(key: String, dir: String): String {
     val name = when (key) {
         "name" -> "名称"
         "size" -> "大小"
@@ -966,12 +1017,35 @@ fun SortMenuButton(
     sortKey: String,
     sortDir: String,
     onPick: (String, String) -> Unit,
-    showSize: Boolean = true
+    showSize: Boolean = true,
+    /** 选择态下置灰不可点：此时用户在做批量操作，换排序会让勾选项「跳位」。 */
+    enabled: Boolean = true
 ) {
     var expanded by remember { mutableStateOf(false) }
+    // 从可点变成不可点（刚进选择态）时把菜单收起来：否则菜单还开着，
+    // 底下的列表已经进入选择态，用户还能从里面点一个新排序出去。
+    //
+    // 用 ArrowEffect 而不是直接在组合体里写 `expanded = false`：后者是组合期的
+    // 状态写入，Compose 会抛「Writing to state during composition」类的问题，
+    // 而且重组多次时结果不确定。
+    LaunchedEffect(enabled) {
+        if (!enabled) expanded = false
+    }
     Box {
-        IconButton(onClick = { expanded = true }) {
-            Icon(Icons.Outlined.Sort, "排序", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(21.dp))
+        IconButton(
+            onClick = { expanded = true },
+            enabled = enabled,
+            modifier = Modifier.size(40.dp)
+        ) {
+            Icon(
+                Icons.Outlined.Sort,
+                "排序",
+                // 置灰用 onSurface 的低透明度，而不是换一个图标：
+                // 图标一换尺寸就会差一两个 dp，选择态整条标题栏会跟着抖。
+                tint = if (enabled) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                modifier = Modifier.size(21.dp)
+            )
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             val items = buildList {

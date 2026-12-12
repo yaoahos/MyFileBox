@@ -193,7 +193,7 @@ internal fun AppViewModel.refreshLocalTab() {
         val started = System.currentTimeMillis()
         viewModelScope.launch {
             try {
-                val quick = withContext(Dispatchers.IO) { local.quickSnapshot() }
+                val quick = withContext(Dispatchers.IO) { local.quickSnapshot(showHidden = state.prefs.showHiddenFiles) }
                 // 只替换根目录那一层：深层条目保留旧值（分类页可能正开着），
                 // quick 里没有分类计数，也不能拿空 map 覆盖已有数字。
                 val rootPath = quick.rootPath.trimEnd('/')
@@ -362,7 +362,7 @@ internal fun AppViewModel.refreshBrowser() {
                     var outcome: String? = "已刷新"
                     try {
                         val location = browser.location.ifBlank { state.localRoot }
-                        val result = withContext(Dispatchers.IO) { runCatching { local.list(location) } }
+                        val result = withContext(Dispatchers.IO) { runCatching { local.list(location, state.prefs.showHiddenFiles) } }
                         val failure = result.exceptionOrNull()
                         // 被取消（切页 / 又拉了一次）不算刷新成功，别弹「已刷新」。
                         if (failure is kotlinx.coroutines.CancellationException) {
@@ -428,7 +428,7 @@ internal fun AppViewModel.watchBrowserLoadJob(token: Int, page: String) {
 
     /** 本地全量快照 → 写回首页各模块用的数据。 */
 internal suspend fun AppViewModel.pullLocalSnapshot() {
-        val snapshot = withContext(Dispatchers.IO) { local.snapshot() }
+        val snapshot = withContext(Dispatchers.IO) { local.snapshot(showHidden = state.prefs.showHiddenFiles) }
         state = state.copy(
             localFiles = snapshot.files,
             photos = snapshot.photos,
@@ -1009,10 +1009,8 @@ internal fun AppViewModel.setSyncInterval(hours: Int) {
         val current = state.sync
         syncStore.save(current.copy(autoHours = hours))
         val stored = syncStore.load()
-        state = state.copy(
-            sync = stored,
-            message = "自动同步：${SyncInterval.ofHours(hours).label}"
-        )
+        // 周期标签在设置行里已经显示，不再额外弹提示。
+        state = state.copy(sync = stored)
         // 改周期同样延后第一轮，避免「刚调完间隔就立刻传一次」。
         ConfigSyncScheduler.apply(getApplication(), if (stored.configured) hours else 0, delayFirstRun = true)
     }

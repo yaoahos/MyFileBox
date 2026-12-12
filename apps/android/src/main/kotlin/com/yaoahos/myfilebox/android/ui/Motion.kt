@@ -3,23 +3,16 @@ package com.yaoahos.myfilebox.android.ui
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.IntOffset
 
 /**
@@ -65,38 +58,6 @@ object MotionTokens {
     /** 松手吸附：留一点回弹，收尾更自然。 */
     val SnapSpring: FiniteAnimationSpec<Offset> =
         spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
-}
-
-/**
- * Subtle Material-style press feedback. Compose's tween follows the system
- * animator duration scale, so accessibility settings remain respected.
- */
-@Composable
-fun Modifier.pressScale(
-    interactionSource: MutableInteractionSource,
-    pressedScale: Float = 0.96f
-): Modifier {
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = MotionTokens.Feedback,
-        label = "press-scale"
-    )
-    return graphicsLayer {
-        scaleX = scale
-        scaleY = scale
-    }
-}
-
-/** Standard ripple + 150ms press scale for custom clickable rows. */
-@Composable
-fun Modifier.pressClickable(onClick: () -> Unit): Modifier {
-    val interactionSource = remember { MutableInteractionSource() }
-    return clickable(
-        interactionSource = interactionSource,
-        indication = LocalIndication.current,
-        onClick = onClick
-    ).pressScale(interactionSource)
 }
 
 /**

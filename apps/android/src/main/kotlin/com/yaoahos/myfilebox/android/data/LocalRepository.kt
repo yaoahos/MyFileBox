@@ -74,6 +74,21 @@ data class LocalSnapshot(
 )
 
 /**
+ * 一次实时搜索的结果。
+ *
+ * [scannedEntries] / [truncated] / [roots] 都要回给界面：用户看到「0 个结果」时，
+ * 最需要知道的是「到底扫了哪里、扫了多少、是不是被上限截断了」，
+ * 否则只会以为搜索坏了。
+ */
+data class LocalSearchResult(
+    val items: List<FileEntry>,
+    val scannedDirs: Int,
+    val scannedEntries: Int,
+    val truncated: Boolean,
+    val roots: List<String>
+)
+
+/**
  * Real local storage access. On Android 11+ this needs MANAGE_EXTERNAL_STORAGE;
  * until it is granted we fall back to the app-specific external directory so
  * the UI still shows real files from the app's own storage.
@@ -162,14 +177,14 @@ class LocalRepository(private val context: Context) {
      * 用户会以为「没读到文件，得手动下拉刷新」。先用这一层数据把首页铺满，
      * 深扫描完成后再整体替换。
      */
-    fun quickSnapshot(): LocalSnapshot {
+    fun quickSnapshot(showHidden: Boolean = false): LocalSnapshot {
         val root = root()
-        val entries = list(root.absolutePath).filterNot { it.isFolder }
+        val entries = list(root.absolutePath, showHidden).filterNot { it.isFolder }
         val (used, free, total) = storage()
         return LocalSnapshot(
             files = entries,
             photos = emptyList(),
-            folders = folderCards(root),
+            folders = folderCards(root, showHidden),
             counts = emptyMap(),
             usedGb = used,
             freeGb = free,
@@ -179,7 +194,15 @@ class LocalRepository(private val context: Context) {
         )
     }
 
-    fun snapshot(): LocalSnapshot {
+    /**
+     * 全盘快照。
+     *
+     * @param showHidden 是否收录 `.` 开头的隐藏项。默认 false：隐藏目录里绝大多数是
+     *   应用内部产物（`.thumbnails`、`.trash`、`.nomedia` 之类），用户默认不想在分类和
+     *   「最近」里看到它们。打开开关后遍历层会照常收录，这是「显示隐藏文件」唯一的
+     *   数据入口——不是在展示层补一层过滤，避免出现「列表有、搜索没有」的不一致。
+     */
+    fun snapshot(showHidden: Boolean = false): LocalSnapshot {
         val root = root()
         val files = java.util.concurrent.ConcurrentHashMap<String, FileEntry>()
         // 两阶段并行扫描：
@@ -187,7 +210,7 @@ class LocalRepository(private val context: Context) {
         // 阶段二把每个目录的「子项 → FileEntry」（stat 为主要开销）扔进固定线程池并行处理。
         // 相比「每个一级目录一个线程」，大子树不再独占线程，也避免一级目录很多时的线程风暴。
         val batches = mutableListOf<List<File>>()
-        collectBatches(root, 0, batches)
+        collectBatches(root, 0, batches, showHidden)
         val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
         try {
             for (batch in batches) {
@@ -206,7 +229,7 @@ class LocalRepository(private val context: Context) {
         // 单次分组统计：原来对同一列表按 17 个 kind 各 count 一遍（O(17×N)）。
         val grouped = all.groupingBy { it.kind }.eachCount()
         val counts = FileKind.entries.associateWith { grouped[it] ?: 0 }
-        val folders = folderCards(root)
+        val folders = folderCards(root, showHidden)
         val (used, free, total) = storage()
         return LocalSnapshot(
             files = all,
@@ -222,15 +245,20 @@ class LocalRepository(private val context: Context) {
     }
 
     /** 阶段一：递归收集目录骨架与各目录的文件清单（只 readdir，不做 stat 聚合）。 */
-    private fun collectBatches(dir: File, depth: Int, into: MutableList<List<File>>) {
+    private fun collectBatches(
+        dir: File,
+        depth: Int,
+        into: MutableList<List<File>>,
+        showHidden: Boolean
+    ) {
         if (depth > MAX_SCAN_DEPTH) return
         val children = runCatching { dir.listFiles() }.getOrNull() ?: return
         val filesHere = mutableListOf<File>()
         for (child in children) {
-            if (child.name.startsWith(".")) continue
+            if (!showHidden && child.name.startsWith(".")) continue
             if (child.isDirectory) {
                 if (skippedDir(child)) continue
-                collectBatches(child, depth + 1, into)
+                collectBatches(child, depth + 1, into, showHidden)
             } else if (child.isFile) {
                 filesHere += child
             }
@@ -273,14 +301,105 @@ class LocalRepository(private val context: Context) {
         }
     }
 
-    fun list(path: String): List<FileEntry> {
+    fun list(path: String, showHidden: Boolean = false): List<FileEntry> {
         val dir = File(path)
         if (!dir.exists() || !dir.isDirectory) return emptyList()
         return runCatching { dir.listFiles() }.getOrNull()
-            ?.filter { !it.name.startsWith(".") }
+            ?.filter { showHidden || !it.name.startsWith(".") }
             ?.map { it.toEntry() }
             ?.sortedWith(compareBy<FileEntry> { !it.isFolder }.thenByDescending { it.modified })
             .orEmpty()
+    }
+
+    /**
+     * 按条件**实时遍历**本地存储找文件 / 文件夹（搜索专用，边遍历边匹配）。
+     *
+     * 为什么不用启动时那份全盘快照：
+     *
+     * - 快照有 `MAX_SCAN_DEPTH = 6` 的深度上限，第 7 层以后的文件永远搜不到，
+     *   用户看到的就是「明明有这个文件，搜索却找不到」；
+     * - 快照是页面加载时拍的，之后新增 / 改名 / 删除都要等下次全盘扫描才反映，
+     *   搜索结果是旧数据；
+     * - 快照只收录「文件」，不收录深层文件夹，所以在深层目录里搜文件夹也搜不到。
+     *
+     * 这里是「搜索时才跑一次」的按需遍历：命中条件立即收集，与关键字无关的
+     * 子树仍然要进去（父目录名不匹配不代表子文件不匹配），但可以先按目录名
+     * 提前收集命中的文件夹。遍历本身只 readdir + 一次 stat，比全量快照轻。
+     *
+     * @param roots 从哪些目录开扫（用户选了某个位置就只扫那一支，避免整盘遍历）
+     * @param maxDepth 深度上限，0 表示不限（用 [Int.MAX_VALUE] 传）
+     * @param limit 命中条数上限，防止极宽的条件把内存撑爆
+     * @param matchName 名称关键字，空表示不限（**只看文件名，不看路径**）
+     * @param matchExt 后缀集合（已小写、不带点），空表示不限；文件夹不参与后缀判定
+     * @param wantFolders 是否把命中的文件夹也算作结果
+     */
+    fun searchFiles(
+        roots: List<String>,
+        nameQuery: String,
+        extTokens: Set<String>,
+        wantFolders: Boolean,
+        maxDepth: Int = MAX_SEARCH_DEPTH,
+        limit: Int = MAX_SEARCH_RESULTS,
+        /** 是否把隐藏项也搜出来；与列表的「显示隐藏文件」开关同一口径。 */
+        showHidden: Boolean = false,
+        onProgress: (Int) -> Unit = {}
+    ): LocalSearchResult {
+        val q = nameQuery.trim()
+        val out = ArrayList<FileEntry>(minOf(limit, 512))
+        var scanned = 0
+        var truncated = false
+        val visited = HashSet<String>(1024)
+
+        fun hitName(name: String) = q.isEmpty() || name.contains(q, true)
+
+        fun hitExt(name: String, isDir: Boolean): Boolean {
+            if (extTokens.isEmpty()) return true
+            if (isDir) return false
+            val dot = name.lastIndexOf('.')
+            if (dot <= 0 || dot == name.length - 1) return false
+            return extTokens.contains(name.substring(dot + 1).lowercase())
+        }
+
+        /** 返回 true 表示还应该继续遍历（未达上限）。 */
+        fun walk(dir: File, depth: Int): Boolean {
+            if (depth > maxDepth) return true
+            // FUSE 上同一目录可能通过不同路径到达（软链接 / 挂载别名），按绝对路径去重。
+            val key = runCatching { dir.absolutePath }.getOrNull() ?: return true
+            if (!visited.add(key)) return true
+            val children = runCatching { dir.listFiles() }.getOrNull() ?: return true
+            for (child in children) {
+                if (!showHidden && child.name.startsWith(".")) continue
+                scanned++
+                if (child.isDirectory) {
+                    if (skippedDir(child)) continue
+                    if (wantFolders && hitName(child.name) && hitExt(child.name, true)) {
+                        out += child.toEntry()
+                        if (out.size >= limit) { truncated = true; return false }
+                    }
+                    if (!walk(child, depth + 1)) return false
+                } else if (child.isFile) {
+                    if (hitName(child.name) && hitExt(child.name, false)) {
+                        out += child.toEntry()
+                        if (out.size >= limit) { truncated = true; return false }
+                    }
+                }
+                if (scanned % 400 == 0) onProgress(scanned)
+            }
+            return true
+        }
+
+        val starts = roots.filter { it.isNotBlank() }.distinct()
+        for (root in starts) {
+            if (!walk(File(root), 0)) break
+        }
+        onProgress(scanned)
+        return LocalSearchResult(
+            items = out,
+            scannedDirs = visited.size,
+            scannedEntries = scanned,
+            truncated = truncated,
+            roots = starts
+        )
     }
 
     /**
@@ -324,7 +443,21 @@ class LocalRepository(private val context: Context) {
      * 且天然跨卷（含 SD 卡）。索引会漏掉 `.nomedia` 目录与部分 ROM 未收录的文件，
      * 所以调用方要用遍历结果做一次合并兜底，见 RecentPolicy.merge。
      */
-    fun recentFromMediaStore(sinceMs: Long, limit: Int = RecentPolicy.LIMIT): List<FileEntry> {
+    /**
+     * MediaStore 的「最近」快路径。
+     *
+     * 关键：**必须自己过滤隐藏项**。全盘遍历层按 `.` 前缀跳过隐藏，但 MediaStore
+     * 是系统媒体库，它照样会把 `/.thumbnails/`、`/.screenshot/`、`/.trash/` 这类
+     * 隐藏目录里的文件返回出来——用户看到的「最近文件里混进隐藏文件」就来自这里。
+     * 判定要**逐段检查路径**，不能只看文件名：隐藏的是目录段，不是文件本身。
+     *
+     * @param showHidden 与列表开关同口径；为 true 时不做隐藏过滤。
+     */
+    fun recentFromMediaStore(
+        sinceMs: Long,
+        limit: Int = RecentPolicy.LIMIT,
+        showHidden: Boolean = false
+    ): List<FileEntry> {
         if (!hasAccess()) return emptyList()
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -342,6 +475,7 @@ class LocalRepository(private val context: Context) {
                 if (pathIndex < 0) return@use
                 while (cursor.moveToNext() && out.size < limit) {
                     val path = cursor.getString(pathIndex) ?: continue
+                    if (!showHidden && hasHiddenSegment(path)) continue
                     // 索引行不代表磁盘上还有：刚删掉、换了存储卷都会留下陈旧条目。
                     val file = File(path)
                     if (!file.isFile) continue
@@ -352,15 +486,32 @@ class LocalRepository(private val context: Context) {
         return out
     }
 
-    fun folderCards(root: File): List<FolderCard> {
+    /**
+     * 路径里是否存在 `.` 开头的目录段（`/sdcard/.thumbnails/a.jpg`）。
+     *
+     * 只检查**目录段**，不看最后一段文件名：`.gitignore` 这类文件在用户显式
+     * 显示隐藏时应当可见，不能因为文件名以点开头就把整条路径判成隐藏。
+     */
+    fun hasHiddenSegment(path: String): Boolean {
+        val normalized = path.replace('\\', '/')
+        val segments = normalized.split('/')
+        // 最后一段是文件名，不参与判定；其余非空段只要以 `.` 开头就算隐藏目录。
+        for (i in 0 until segments.size - 1) {
+            val seg = segments[i]
+            if (seg.length > 1 && seg.startsWith(".")) return true
+        }
+        return false
+    }
+
+    fun folderCards(root: File, showHidden: Boolean = false): List<FolderCard> {
         // Show what is actually on this device. Never invent preferred folders.
         return runCatching { root.listFiles() }.getOrNull()
             ?.asSequence()
-            ?.filter { it.isDirectory && !it.name.startsWith(".") && it.canRead() }
+            ?.filter { it.isDirectory && (showHidden || !it.name.startsWith(".")) && it.canRead() }
             ?.sortedWith(Comparator { a, b -> compareNatural(a.name, b.name) })
             ?.map { dir ->
                 val count = runCatching {
-                    dir.listFiles()?.count { !it.name.startsWith(".") }
+                    dir.listFiles()?.count { showHidden || !it.name.startsWith(".") }
                 }.getOrNull() ?: 0
                 FolderCard(
                     name = dir.name,
@@ -1404,6 +1555,19 @@ class LocalRepository(private val context: Context) {
          * 扫描时间和 stat 次数放大。
          */
         const val MAX_SCAN_DEPTH = 6
+
+        /**
+         * 搜索遍历的深度上限：20 层。
+         *
+         * 与 [MAX_SCAN_DEPTH] 刻意不同：那个是「首页分类 / 最近 / 收藏」用的全盘快照，
+         * 越深越慢，而且深层基本是第三方 App 的缓存；搜索是用户明确要找一个文件，
+         * 漏搜的代价远大于多扫几层。20 层足以覆盖 `DCIM/应用名/年/月/项目/导出` 这类
+         * 真实目录，同时仍然挡得住无限递归（FUSE 上偶见自引用）。
+         */
+        const val MAX_SEARCH_DEPTH = 20
+
+        /** 单次搜索最多收集这么多条：避免「后缀 jpg」这种极宽条件把内存吃满。 */
+        const val MAX_SEARCH_RESULTS = 6000
 
         /**
          * 纯校验入口：不依赖 Context，单测可直接调用。

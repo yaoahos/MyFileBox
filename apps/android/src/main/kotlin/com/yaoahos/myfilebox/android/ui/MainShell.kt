@@ -21,6 +21,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -165,12 +168,28 @@ internal data class CategoryItem(
  * 切换底栏时只有选中态瞬时更新，这一块区域本身保持不动。
  */
 /**
- * 悬浮底栏压住的视觉高度：62dp 胶囊 + 12dp 底部留白 + 系统手势区。
+ * 悬浮底栏在屏幕上**实际占据**的高度。
  *
- * 底栏是浮在页面之上的（不参与 Scaffold 的 bottomBar 占位），三个首页的列表
- * 末尾必须自己留出这段空间，否则最后一行会停在胶囊底下，看着像「滚不到底」。
+ * 底栏是浮在页面之上的（不参与 Scaffold 的 bottomBar 占位），所以每个列表都要在
+ * 末尾自己留出这段空间；少算一点，最后一行就会被胶囊压住一半。
+ *
+ * 构成必须**完整**，顺序与 `FixedBottomBar` 的修饰符一致：
+ *
+ *   系统导航栏（手势条 / 三键栏）  ← `navigationBarsPadding()`
+ * + 12dp                        ← `padding(bottom = 12.dp)`
+ * + 62dp 胶囊                    ← `BottomBarHeight`
+ * + 8dp 呼吸
+ *
+ * 早先这里是写死的 70dp，只算了「胶囊 + 呼吸」，把系统导航栏漏掉了。
+ * 手势导航下导航栏约 24dp、三键导航约 48dp，于是列表滚到底时最后一行
+ * 会被胶囊挡住一截——这正是用户反馈的「滑到底栏下方整个都被挡住」。
+ * 现在改为按 `WindowInsets.navigationBars` 实时取，不同设备 / 导航方式都正确。
  */
-internal val BottomBarClearance = 96.dp
+@Composable
+internal fun bottomBarClearance(): Dp {
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    return BottomBarHeight + navBottom + 12.dp + 8.dp
+}
 
 @Composable
 fun FixedBottomBar(state: MyFileBoxState, vm: AppViewModel, activeTab: TabKey) {
@@ -223,27 +242,29 @@ fun MainShell(state: MyFileBoxState, vm: AppViewModel, tabOverride: TabKey? = nu
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0),
-        bottomBar = {
-            // 真实底栏画在页面宿主之外（AppRoot 固定层），这里只保留一个等高、
-            // 全透明的占位，让 Scaffold 继续自动为页面内容留出底部空间。
-            // 用同一个组件占位，可保证多选操作栏 / 标签栏两种高度都精确一致。
-            // 这份底栏只用来占高度，从头到尾不可见（真底栏画在页面宿主之外）。
-            // 用 drawWithContent{} 而不是 alpha(0f)：布局完全一致，但整棵子树不再录绘制指令，
-            // 也不需要一层 alpha 图层——Alpha(0) 仍会把内容录进图层。
-            Box(Modifier.drawWithContent { }) {
-                FixedBottomBar(state, vm, activeTab)
-            }
-        }
+        // **不再给底栏留 Scaffold 占位。**
+        //
+        // 之前这里是「透明等高占位 + FixedBottomBar」，本意是让页面内容自动避开底栏。
+        // 但它带来两个错位：
+        //   1) 占位区域被 Scaffold 的 containerColor 填了一层底色，而真底栏（胶囊）
+        //      画在 AppRoot 层，两者叠加 → 胶囊下方多出一条「旧版白色横条」；
+        //   2) 页面内容已经被占位缩短了约 122dp，首页列表末尾又按
+        //      `bottomBarClearance()` 补了一次同样的高度 → **双倍空白**，
+        //      这就是「最后一行离底部有一大截空」。
+        //
+        // 现在底栏完全不参与布局：三个首页自己按 `bottomBarClearance()` 留底部空间，
+        // 覆盖页（浏览 / 回收站 / 搜索 / 传输）不显示底栏，也就不该有任何留白。
     ) { padding ->
-        // 键盘弹出后底栏被键盘整个盖住，Scaffold 为透明底栏占位预留的底部空间
-        // 必须一起释放，否则键盘上方会空出一条「底栏高度」的空白带，
-        // 表单卡片还会被视口硬裁一刀（3.9.18 修，群晖登录页 / 网络连接表单同款问题）。
-        val imeVisible = WindowInsets.isImeVisible
-        val bottomReserve = if (imeVisible) 0.dp else padding.calculateBottomPadding()
+        // 底栏已不占位（见 bottomBar 说明），这里不再从内容区里扣任何高度。
+        // 键盘弹起的处理交给各页自己的 `imePadding()` / `bottomBarClearance()`，
+        // 避免「Scaffold 扣一次、页面再扣一次」的重复相减。
+        //
+        // 仍把 padding 用上：它此刻恒为 0（contentWindowInsets 置 0、无 bottomBar），
+        // 但留在这里既满足 Material3 的 lint 契约，将来某个 inset 恢复时也不会漏算。
         Box(
             Modifier
                 .fillMaxSize()
-                .padding(bottom = bottomReserve)
+                .padding(padding)
                 .pointerInput(tabs, activeTab, backEdgePx) {
                     var total = 0f
                     // 左边缘 20dp 是页面返回手势区，切底栏手势必须让行，
@@ -312,8 +333,7 @@ fun HeaderOverflow(
     filterPair: Pair<String, String>? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
-    var filterOpen by remember { mutableStateOf(false) }
-    val filterForSummary = filterPair ?: (vm.state.nameFilter to vm.state.extensionFilter)
+    val filterForSummary = filterPair ?: (vm.state.activeNameFilter to vm.state.activeExtensionFilter)
     val activeFilter = filterSummary(filterForSummary.first, filterForSummary.second)
     Box {
         HeaderIcon(Icons.Outlined.MoreVert, "更多") { expanded = true }
@@ -381,7 +401,9 @@ fun HeaderOverflow(
                     leadingIcon = { Icon(Icons.Outlined.FilterList, null, modifier = Modifier.size(18.dp)) },
                     onClick = {
                         expanded = false
-                        if (onFilter != null) onFilter() else filterOpen = true
+                        // 筛选对话框的开启走 ViewModel 状态，让返回键能看见这一层
+                        //（见 MyFileBoxState.filterDialogOpen 的注释）。
+                        if (onFilter != null) onFilter() else vm.openFilterDialog()
                     }
                 )
             }
@@ -402,13 +424,16 @@ fun HeaderOverflow(
             }
         }
     }
-    if (filterOpen) {
+    if (vm.state.filterDialogOpen) {
+        // 初值取「当前页面生效的那一对」：首页是 home*，目录页是那一页自己的。
+        // 写回由 setFilters 判断（见那里说明），这里只负责把正确初值填进输入框。
         FilterDialog(
-            initialName = vm.state.nameFilter,
-            initialExt = vm.state.extensionFilter,
-            onDismiss = { filterOpen = false },
-            onApply = { n, e -> vm.setFilters(n, e) },
-            onClear = { vm.clearNameFilter() }
+            initialName = vm.state.activeNameFilter,
+            initialExt = vm.state.activeExtensionFilter,
+            // 两种关闭方式都只关对话框，保留已生效的筛选条件（见 closeFilterDialog 的注释）。
+            onDismiss = { vm.closeFilterDialog() },
+            onApply = { n, e -> vm.setFilters(n, e); vm.closeFilterDialog() },
+            onClear = { vm.clearNameFilter(); vm.closeFilterDialog() }
         )
     }
 }
@@ -425,7 +450,7 @@ fun FilterDialog(
     initialName: String,
     initialExt: String,
     note: String = "两个条件同时生效，只筛当前这一页；不区分大小写。只填后缀时只列文件、" +
-        "文件夹会一并隐藏，需要进目录先点「清除」。换目录或返回上一页后自动清除。",
+        "文件夹会一并隐藏，需要进目录先点「清除」。筛选只留在这个目录，进别的目录不会带过去。",
     onDismiss: () -> Unit,
     onApply: (String, String) -> Unit,
     onClear: () -> Unit
@@ -550,11 +575,18 @@ fun ActiveFilterBar(summary: String, onClear: () -> Unit, matched: Int? = null, 
     }
 }
 
-/** 浏览页 / 首页共用的常驻筛选条：直接读全局的两条筛选条件。 */
+/**
+ * 常驻筛选条：直接读筛选条件。
+ *
+ * 读的是「当前页生效的那一对」（[MyFileBoxState.activeNameFilter]）：首页取首页那份，
+ * 目录页取那一页自己在 BrowserState 里存的那份。每个位置各存一份，
+ * 进出目录互不覆盖——早先共用一对全局字段，进目录清空筛选把首页的也清掉了。
+ */
 @Composable
 fun ActiveFilterBar(vm: AppViewModel, matched: Int? = null, total: Int? = null) {
+    val s = vm.state
     ActiveFilterBar(
-        summary = filterSummary(vm.state.nameFilter, vm.state.extensionFilter),
+        summary = filterSummary(s.activeNameFilter, s.activeExtensionFilter),
         onClear = vm::clearNameFilter,
         matched = matched,
         total = total
@@ -584,7 +616,7 @@ internal fun FilterEmptyHint(vm: AppViewModel) {
         FolderGlyph(56)
         Text("没有匹配的项目", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
         Text(
-            filterSummary(vm.state.nameFilter, vm.state.extensionFilter) +
+            filterSummary(vm.state.activeNameFilter, vm.state.activeExtensionFilter) +
                 " · 筛后缀时文件夹也会隐藏",
             fontSize = 12.sp, color = MutedText, modifier = Modifier.padding(top = 4.dp)
         )

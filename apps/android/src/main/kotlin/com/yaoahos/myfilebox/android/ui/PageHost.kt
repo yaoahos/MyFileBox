@@ -14,6 +14,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +36,9 @@ private const val PAGE_BACKUP_SYNC = "backupSync"
 internal const val PAGE_HOME = "home/"
 internal const val PAGE_LOGIN = "login/"
 private const val PAGE_TRANSFER = "transfer"
+
+/** 页面栈在 SavedState 里的分隔符。页面 key 本身不会含控制字符。 */
+private const val STACK_SEP = "\u0001"
 
 /**
  * 全软件唯一的「当前页面」标识。
@@ -82,6 +86,19 @@ internal fun pageKeyOf(s: MyFileBoxState): String = when {
     // 页面切换，内容直接硬切、没有任何位移——与浏览页（key 含 path）对比就是两套观感。
     s.recycleOpen -> "$PAGE_RECYCLE${s.recycleContext}/${s.recycleDir}"
     s.shareManagerOpen -> PAGE_SHARES
+    // **搜索页正在钻目录时，目录页优先于搜索页。**
+    //
+    // 搜索页是「叠加」在浏览页之上的：`openSearch()` 只设 search、不清浏览器，
+    // 靠这条 `search != null` 排在前面才显示出搜索页。
+    // 但从搜索结果点进一个文件夹后，用户要看的是目录内容——此时 search 必须留着
+    // （那是返回链上的一站，筛选条件都在里面），又不能再抢页面。
+    //
+    // 判据只能用 `searchDrillPath`（非空 = 正在看某个具体目录），**不能用
+    // `browserStack.isNotEmpty()`**：进入结果的目录时返回栈就是空的（临时来源页
+    // 不入栈，这样返回才能回到搜索页），栈空却正要看目录，用栈判会让页面
+    // 一直停在搜索页——真机上表现为「点列表项毫无反应」。
+    s.search != null && s.search?.searchDrillPath?.isNotBlank() == true && s.browser != null ->
+        browserKeyOf(s.browser)
     s.search != null -> "$PAGE_SEARCH${s.search.ctx}"
     s.browser != null -> browserKeyOf(s.browser)
     s.tab == TabKey.SYNO && (s.connectionEditing || s.session == null) -> "$PAGE_LOGIN${s.tab}"
@@ -91,6 +108,130 @@ internal fun pageKeyOf(s: MyFileBoxState): String = when {
 /** 文件夹页的 pageKey：页面宿主与「跳转压栈」必须共用同一套拼法，方向才判得准。 */
 internal fun browserKeyOf(b: com.yaoahos.myfilebox.android.ui.BrowserState): String =
     "$PAGE_BROWSER${b.ctx}/${b.localCategory.orEmpty()}/${b.path}/${b.title}/${b.netId.orEmpty()}"
+
+/**
+ * 返回键是否应该走「退出选择态」这一步。
+ *
+ * 判定只认「是否处于选择态」这一个逻辑量：显式的选择态标志，或残留的勾选
+ * （旧状态里可能只写了勾选而没置标志）。**绝不看勾选数量是否大于 0 才退出**——
+ * 那正是「选中 0 项时按返回直接退页面、选择态被跳过」的成因。
+ *
+ * 产品口径（用户原话）：不管选择数量是不是 0，返回时都是先退出选择状态。
+ * 放在这里而不是各页面里，是为了让按键 / 手势 / 预测式返回 / 左上角箭头
+ * 共用同一个判定，不会出现某一入口漏判的情况。
+ */
+internal fun shouldExitSelectionOnBack(selecting: Boolean, selectedCount: Int): Boolean =
+    selecting || selectedCount > 0
+
+/** 是否已经处在这个列表的选择态（含「只残留勾选、没置标志」的旧状态）。 */
+internal fun enteringSelection(selectionActive: Boolean, selectedCount: Int): Boolean =
+    shouldExitSelectionOnBack(selectionActive, selectedCount)
+
+/**
+ * 选择态下顶栏的排序 / 视图按钮能不能点。
+ *
+ * 不能点的理由不是"怕误触"，而是**换排序或换视图会让整个列表重排**：
+ * 用户勾到一半，打勾的位置全跳走，接着删 / 移很容易带上相邻文件。
+ * 与筛选 chip 的置灰是同一套口径（都取选择态的否定）。
+ */
+internal fun sortControlsEnabled(selecting: Boolean): Boolean = !selecting
+
+/**
+ * 返回键在目录页上的第一层动作：是不是「先清这一页的筛选」。
+ *
+ * 判据只认**当前这一页自己的**筛选，与首页那份无关——首页和目录页各存一套
+ * （见 `MyFileBoxState.homeNameFilter` 的说明）。早先误用了首页的判据，
+ * 结果是「目录里筛了东西，返回却直接退到上一层」。
+ */
+internal fun backClearsBrowserFilter(pageFilter: String, pageExt: String): Boolean =
+    pageFilter.isNotBlank() || pageExt.isNotBlank()
+
+/**
+ * 这次搜索的回调是否还属于「当前这一次搜索」。
+ *
+ * `Job.cancel()` 无法中断阻塞在 OkHttp `execute()` 里的请求，旧任务返回后仍会
+ * 把结果写进 state——新搜索刚清空的列表被旧数据填回，`searchIndexing` 又被改回
+ * true，界面永久停在「已找到 N 个，仍在搜索…」。
+ * 每次搜索取一个递增序号，所有写回点（批次回调 / 成功收尾 / 失败收尾）都过这一关。
+ */
+internal fun isCurrentSearchState(seq: Int, currentSeq: Int, cancelled: Boolean): Boolean =
+    !cancelled && seq == currentSeq
+
+/**
+ * 返回链里「最上面那一层可见对话框」。
+ *
+ * 对话框是可以被用户看见、也必须被返回键先关掉的一层。早先它们的开合状态散在各页面的
+ * `var xxx by remember { mutableStateOf(false) }` 里，根状态看不见 → 按返回会跳过对话框，
+ * 直接执行页面层的下一动作（清筛选 / 退页面），用户看到的就是「一步到位退到了首页」。
+ *
+ * 把它们收成一个枚举，返回链只判断「有没有对话框」，无需知道具体是哪一个。
+ * 顺序即优先级：两个筛选框不会同时打开，但万一同时为真，也总是先关筛选这一个。
+ */
+internal enum class BackDialogLayer {
+    NONE,
+    FILTER,
+    RECYCLE_FILTER
+}
+
+internal fun backDialogLayer(filterDialogOpen: Boolean, recycleFilterDialogOpen: Boolean): BackDialogLayer =
+    when {
+        filterDialogOpen -> BackDialogLayer.FILTER
+        recycleFilterDialogOpen -> BackDialogLayer.RECYCLE_FILTER
+        else -> BackDialogLayer.NONE
+    }
+
+/**
+ * 搜索页此刻是否**真的显示在屏幕上**（而不是「搜索态还在、但页面被目录页盖住了」）。
+ *
+ * 从搜索结果点进一个文件夹后，搜索态必须留着——它是返回链的一站，关键词与
+ * 位置 / 后缀筛选都在里面。此时页面是目录页，返回要先退目录，
+ * 不能直接把搜索页关掉（否则筛选条件全丢，用户得从头再搜一次）。
+ *
+ * 判据与 `pageKeyOf` 严格一致：钻目录标记为空、且没有浏览页盖着。
+ * **不能用浏览栈是否为空判断**——进结果目录时返回栈本来就是空的
+ * （临时来源页不入栈），栈空并不等于「在搜索页」。
+ */
+internal fun searchPageVisible(hasSearch: Boolean, drillPath: String, hasBrowser: Boolean): Boolean =
+    hasSearch && drillPath.isBlank() && !hasBrowser
+
+/**
+ * 筛选条件归属哪一页。
+ *
+ * 首页（本地 / 群晖 / 网络 的根页）与目录页各有一套筛选字段：
+ * 前者筛「根目录这一层」，后者筛「当前目录」。共用一个格子会出两个方向的错：
+ * 进目录清空筛选把首页的也清了（用户录屏复现），退出目录时目录的筛选又跟着回首页。
+ *
+ * 判据只看「当前有没有浏览页」——`browser != null` 就说明人在目录里。
+ */
+internal enum class FilterScope { HOME, BROWSER }
+
+internal fun filterScopeOf(hasBrowser: Boolean): FilterScope =
+    if (hasBrowser) FilterScope.BROWSER else FilterScope.HOME
+
+/** 一对筛选条件的值，供作用域测试直接比较。 */
+internal data class FilterValues(val name: String, val ext: String)
+
+/**
+ * 进入目录后，首页那一对筛选的值。
+ *
+ * 进目录**不该**动首页筛选：用户是按了返回还要看到刚才那份列表，
+ * 不是要重新筛一遍根目录。
+ */
+internal fun homeFilterAfterEnteringFolder(
+    home: FilterValues,
+    browser: FilterValues
+): FilterValues = home
+
+/**
+ * 进入目录后，浏览页那一对筛选的值：清空。
+ *
+ * 换目录就是换了一个位置，上一处的筛选词跟过来会让用户以为文件丢了
+ * （「进 Pictures 怎么是空的」——其实是被上一层的 jpg 筛掉了）。
+ */
+internal fun browserFilterAfterEnteringFolder(
+    home: FilterValues,
+    browser: FilterValues
+): FilterValues = FilterValues("", "")
 
 /**
  * 首页的滚动状态提到页面宿主层持有：页面进出 AnimatedContent 时不会重建，
@@ -129,8 +270,10 @@ private fun PageContent(
 /**
  * 统一页面宿主：软件内所有页面共用这一个 AnimatedContent，没有第二套转场。
  *
- * 返回手势一律交给系统：返回键、Android 10+ 的左右边缘返回手势、Android 13+
- * 的预测式返回，最终都收敛成一次 [onBack] 调用，页面只播一遍 300ms 水平位移转场。
+ * 返回一律交给系统：返回键、Android 10+ 的左右边缘返回手势，最终都收敛成一次
+ * [onBack] 调用，页面只播一遍 300ms 水平位移转场。Manifest 里
+ * `enableOnBackInvokedCallback=false`，系统不会在这之前再播一段预测式返回动画，
+ * 因此不存在「系统动画 + 自身转场」叠在一起的双段位移。
  *
  * 清单 1：这里不再自绘「侧滑跟手 + 下层页面预览」。自绘手势必须在手势层里
  * 同时叠一份下层页面，松手回弹 / 提交时两份内容会有一帧不一致，
@@ -148,7 +291,19 @@ fun PageHost(
     modifier: Modifier = Modifier
 ) {
     val currentOnBack by rememberUpdatedState(onBack)
-    val stack = remember { PageStack() }
+    // 旋转、深色模式切换会重建 Activity，宿主里的 remember 全部重来一遍。页面栈一丢，
+    // 重建后第一次返回就会因为「目标 key 不在栈里」被判成前进——前进的退出动画只移出
+    // 1/3 屏，视觉上就是返回时旧页面没滑干净、像卡了一下再回弹。这里把 key 栈存进
+    // SavedState，方向判定跨重建保持一致。
+    val stackSnapshot = rememberSaveable { mutableStateOf("") }
+    val stack = remember {
+        PageStack().apply {
+            stackSnapshot.value.split(STACK_SEP)
+                .filter { it.isNotBlank() }
+                .forEach { keys.add(it) }
+        }
+    }
+    LaunchedEffect(pageKey) { stackSnapshot.value = stack.keys.joinToString(STACK_SEP) }
     // 三个底栏首页各持一份滚动状态，宿主常驻 → 页面重建也不丢滚动位置。
     val listStates = remember { TabKey.values().associateWith { LazyListState() } }
     // 设置页的滚动状态同样常驻：从「关于 / 主题与外观 / 备份与同步」返回时留在原位。

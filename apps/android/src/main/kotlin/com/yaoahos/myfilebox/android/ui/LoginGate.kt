@@ -177,14 +177,16 @@ internal fun LoginGate(state: MyFileBoxState, vm: AppViewModel) {
     ) {
         LazyColumn(
             Modifier.fillMaxSize().statusBarsPadding().imePadding(),
-            contentPadding = PaddingValues(bottom = BottomBarClearance)
+            contentPadding = PaddingValues(bottom = bottomBarClearance())
         ) {
             item {
                 PageTitle(
                     title = "群晖文件",
-                    // 登录 / 编辑连接页还没进入任何群晖目录，「回到群晖首页」无从谈起，
-                    // 放这里点了只会反复停在本页，干脆不显示。
-                    trailing = { HeaderOverflow(vm, showHome = false) }
+                    // 登录 / 编辑连接页顶栏**完全不放按钮**：
+                    // 这一页只有「登录」一件事要做，右上角的「更多」里全是文件管理入口
+                    // （收藏 / 回收 / 传输 / 设置），在还没登录时点进去都是空的或不可用，
+                    // 用户只会得到一串「进得去但没内容」的页面。要改设置请从本地页进。
+                    trailing = null
                 )
             }
             item {

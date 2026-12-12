@@ -558,10 +558,22 @@ internal fun AppViewModel.clearRecycleFilters() {
     }
 
 
+    /** 打开 / 关闭回收站的筛选对话框（返回键按层级关掉它，见 state 字段注释）。 */
+internal fun AppViewModel.openRecycleFilterDialog() {
+        if (!state.recycleFilterDialogOpen) state = state.copy(recycleFilterDialogOpen = true)
+    }
+
+
+internal fun AppViewModel.closeRecycleFilterDialog() {
+        if (state.recycleFilterDialogOpen) state = state.copy(recycleFilterDialogOpen = false)
+    }
+
+
 internal fun AppViewModel.toggleRecycleSelectAll() {
         // 与浏览页同一口径：全选只认筛出来的那些，否则筛选就形同虚设。
         val visible = recycleVisibleItems().map { it.trashPath }.toSet()
         val deselectAll = visible.isEmpty() || state.recycleSelected.containsAll(visible)
+        // 取消全选只清勾选、保持选择态（与浏览页 / 首页 / 搜索 / 传输同一口径）。
         state = state.copy(
             recycleSelected = if (deselectAll) emptySet() else visible,
             recycleSelecting = true
@@ -569,6 +581,7 @@ internal fun AppViewModel.toggleRecycleSelectAll() {
     }
 
 
+    /** **退出回收站的选择态**（返回用）：勾选与选择态一起清。 */
 internal fun AppViewModel.clearRecycleSelection() {
         state = state.copy(recycleSelected = emptySet(), recycleSelecting = false)
     }
@@ -779,8 +792,8 @@ internal fun AppViewModel.setRecycleDays(days: Int) {
         state = state.copy(prefs = state.prefs.copy(recycleDays = days))
         persist()
         // 0 = 永不，绝不触发清理；只有正数天数才按过期时间清理。
+        // 不弹提示：选项本身就写着「永不自动清理」，再弹一条是重复。
         if (days > 0) launchCleanup(days)
-        else state = state.copy(message = "已设为永不自动清理")
     }
 
 

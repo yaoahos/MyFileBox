@@ -149,3 +149,75 @@ class RecentPolicyTest {
         assertEquals(setOf("a.jpg", "b.jpg"), merged.map { it.name }.toSet())
     }
 }
+
+/**
+ * 隐藏目录混入「最近」的回归。
+ *
+ * 用户的反馈是「最近文件会扫到隐藏文件」。根因在 MediaStore 快路径：它是系统媒体库，
+ * 会把 `/.thumbnails/`、`/.screenshot/`、`/.trash/` 这类隐藏目录里的文件也返回出来，
+ * 而遍历层是按 `.` 前缀跳过的——两路一合并，隐藏项就出现在「最近」里了。
+ */
+class RecentPolicyHiddenTest {
+
+    private val now = 1_760_000_000_000L
+    private val day = 24L * 60 * 60 * 1000
+
+    private fun file(name: String, path: String, modified: Long = now - 3600_000L) =
+        FileEntry(
+            id = path, name = name, kind = FileKind.IMAGE,
+            path = path, sizeBytes = 1024, modified = modified
+        )
+
+    @Test
+    fun `隐藏目录里的文件默认不进最近`() {
+        val list = listOf(
+            file("a.jpg", "/storage/emulated/0/DCIM/a.jpg"),
+            file("thumb.jpg", "/storage/emulated/0/DCIM/.thumbnails/thumb.jpg"),
+            file("shot.png", "/storage/emulated/0/.screenshot/shot.png"),
+            file("old.bin", "/storage/emulated/0/.trash/old.bin")
+        )
+        val kept = RecentPolicy.filter(list, now)
+        assertEquals(listOf("a.jpg"), kept.map { it.name })
+    }
+
+    @Test
+    fun `打开显示隐藏文件后普通隐藏目录里的文件可以出现`() {
+        val list = listOf(
+            file("a.jpg", "/storage/emulated/0/DCIM/a.jpg"),
+            file("shot.png", "/storage/emulated/0/.screenshot/shot.png")
+        )
+        val kept = RecentPolicy.filter(list, now, showHidden = true)
+        assertEquals(2, kept.size)
+    }
+
+    @Test
+    fun `缩略图缓存即使打开隐藏开关也不进最近`() {
+        // `.thumbnails` 同时是「隐藏目录」和「应用缓存」。两条规则重叠时缓存优先：
+        // 打开隐藏开关是要看用户自己的东西，不是把系统生成的缩略图灌进时间流。
+        val list = listOf(
+            file("thumb.jpg", "/storage/emulated/0/DCIM/.thumbnails/thumb.jpg"),
+            file("a.jpg", "/storage/emulated/0/DCIM/a.jpg")
+        )
+        val kept = RecentPolicy.filter(list, now, showHidden = true)
+        assertEquals(listOf("a.jpg"), kept.map { it.name })
+    }
+
+    @Test
+    fun `只判目录段：文件名以点开头不算隐藏目录`() {
+        // `.nomedia`、`.gitignore` 这类文件名不是「隐藏目录」，是否展示由别处决定。
+        assertFalse(RecentPolicy.hasHiddenDirSegment("/storage/emulated/0/DCIM/.nomedia"))
+        assertFalse(RecentPolicy.hasHiddenDirSegment("/storage/emulated/0/a.txt"))
+        assertTrue(RecentPolicy.hasHiddenDirSegment("/storage/emulated/0/.thumbnails/a.jpg"))
+        assertTrue(RecentPolicy.hasHiddenDirSegment("/storage/emulated/0/DCIM/.hidden/sub/a.jpg"))
+        // 根段的点不算（路径开头的 "/" 会切出空段，不影响判定）。
+        assertFalse(RecentPolicy.hasHiddenDirSegment("/a/b/c.txt"))
+    }
+
+    @Test
+    fun `两路合并时隐藏项被统一收口`() {
+        val fast = listOf(file("thumb.jpg", "/storage/emulated/0/.thumbnails/thumb.jpg"))
+        val slow = listOf(file("a.jpg", "/storage/emulated/0/DCIM/a.jpg"))
+        val merged = RecentPolicy.merge(fast, slow, now, hideBackups = true, hideCache = true)
+        assertEquals(listOf("a.jpg"), merged.map { it.name })
+    }
+}

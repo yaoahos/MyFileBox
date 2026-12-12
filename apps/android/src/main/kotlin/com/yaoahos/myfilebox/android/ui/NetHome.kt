@@ -3,7 +3,6 @@ package com.yaoahos.myfilebox.android.ui
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -165,16 +164,22 @@ internal fun NetHome(state: MyFileBoxState, vm: AppViewModel) {
         onRefresh = vm::refreshNetTab,
         modifier = Modifier.fillMaxSize()
     ) {
+        Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().statusBarsPadding().pullRefreshArea()) {
-        // 顶栏固定（3.9.16）：位置多、已经滑到底部时也能直接点搜索 / 添加 / 更多。
+        // 顶栏固定（3.9.16）：位置多、已经滑到底部时也能直接点搜索 / 更多。
+        // 「添加」不再放顶栏：与本地文件首页一致，统一收到右下角悬浮按钮，
+        // 顶栏只留「搜索 + 更多」两项，避免三个图标把标题挤窄。
         PageTitle(
             title = "网络文件",
             trailing = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // 网络端也要能搜索；否则搜索位置里的网络连接永远用不上。
-                    // 传输只在「更多」里出现一次（清单 3）。
-                    HeaderIcon(Icons.Outlined.Search, "搜索") { vm.openSearch(FileContext.NET) }
-                    HeaderIcon(Icons.Outlined.Add, "添加") { adding = true }
+                    // 网络端**不提供搜索**。
+                    //
+                    // SMB / FTP / WebDAV 三个协议都没有服务端搜索接口，唯一可行的做法
+                    // 是客户端逐目录遍历建索引——实测上百个连接请求、几分钟才建完，
+                    // 建完还是快照（远端新增文件要等下次重建）。这个体验比「没有搜索」
+                    // 更糟：用户以为在搜，其实在等一个永远不够新的索引。
+                    // 因此整端移除：要按名字找远端文件，先在目录里翻，或用文件名排序。
                     HeaderOverflow(vm, FileContext.NET, showFilter = true)
                 }
             }
@@ -195,11 +200,11 @@ internal fun NetHome(state: MyFileBoxState, vm: AppViewModel) {
         LazyColumn(
             state = LocalPageListState.current,
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(bottom = BottomBarClearance)
+            contentPadding = PaddingValues(bottom = bottomBarClearance())
         ) {
-            if (state.nameFilter.isNotBlank() || state.extensionFilter.isNotBlank()) {
+            if (state.homeNameFilter.isNotBlank() || state.homeExtensionFilter.isNotBlank()) {
                 val hit = state.connections.count {
-                    itemMatchesFilter(it.name, true, state.nameFilter, state.extensionFilter)
+                    itemMatchesFilter(it.name, true, state.homeNameFilter, state.homeExtensionFilter)
                 }
                 item { ActiveFilterBar(vm, matched = hit, total = state.connections.size) }
             }
@@ -217,12 +222,16 @@ internal fun NetHome(state: MyFileBoxState, vm: AppViewModel) {
             if (deviceNotice != null) item { DeviceNoticeRow(deviceNotice) }
             val netGrid = vm.viewMode(TabKey.NET) == "grid"
             val sortedConnections = vm.sortedConnections(state.connections)
-                .filter { itemMatchesFilter(it.name, true, state.nameFilter, state.extensionFilter) }
-            val netFilterOn = state.nameFilter.isNotBlank() || state.extensionFilter.isNotBlank()
+                .filter { itemMatchesFilter(it.name, true, state.homeNameFilter, state.homeExtensionFilter) }
+            val netFilterOn = state.homeNameFilter.isNotBlank() || state.homeExtensionFilter.isNotBlank()
             if (sortedConnections.isEmpty() && netFilterOn) {
                 item { FilterEmptyHint(vm) }
             } else if (sortedConnections.isEmpty()) {
-                item { EmptyModules("还没有网络位置，点击右上角 + 添加", "支持 WebDAV / SMB / FTP / SFTP，凭证仅保存在本机") }
+                // 只保留前半句，且不挂 hint：
+                // 「支持 WebDAV / SMB / FTP / SFTP，凭证仅保存在本机」与默认的
+                // 「可在设置中重新开启」都不属于「这一屏现在是什么」的解释。
+                // 加号已移到右下角，原句里的「右上角」也失效了。
+                item { EmptyModules("还没有网络位置", hint = "") }
             } else if (netGrid) {
                 item {
                     Column(
@@ -256,6 +265,18 @@ internal fun NetHome(state: MyFileBoxState, vm: AppViewModel) {
                     }
                 }
             }
+        }
+        }
+        // 右下角悬浮「添加」：与本地文件首页同一个组件、同一套位置与尺寸，
+        // 用户在两栏之间切换时手的位置不用重新找。
+        SmallFloatingActionButton(
+            onClick = { adding = true },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 18.dp, bottom = 18.dp)
+                .navigationBarsPadding()
+        ) {
+            Icon(Icons.Outlined.Add, "添加网络位置", modifier = Modifier.size(20.dp))
         }
         }
     }
@@ -331,7 +352,7 @@ private fun NetworkCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(MaterialTheme.colorScheme.surface)
-            .combinedClickable(onClick = onClick, onLongClick = onEdit)
+            .hapticCombinedClickable(onClick = onClick, onLongClick = onEdit)
             .padding(13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -389,7 +410,7 @@ private fun NetworkTile(
         modifier
             .clip(RoundedCornerShape(20.dp))
             .background(MaterialTheme.colorScheme.surface)
-            .combinedClickable(onClick = onClick, onLongClick = onEdit)
+            .hapticCombinedClickable(onClick = onClick, onLongClick = onEdit)
             .padding(13.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

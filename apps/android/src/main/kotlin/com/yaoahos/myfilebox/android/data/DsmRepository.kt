@@ -8,9 +8,13 @@ import com.yaoahos.myfilebox.core.Session
 import com.yaoahos.myfilebox.core.ShareFolder
 import com.yaoahos.myfilebox.core.ShareLink
 import com.yaoahos.myfilebox.core.Volume
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -100,6 +104,15 @@ class DsmRepository {
     )
 
     private var insecureTls = false
+
+    /**
+     * 由 App 层注入：当前网络是否是 WiFi / 以太网（局域网候选可能可达）。
+     *
+     * 用它判断「现在可能就在 NAS 的局域网里」。不要用扫网卡地址替代：移动数据下
+     * 运营商普遍分配 10.x 内网地址，扫出来也是 site-local，会把蜂窝误判成局域网，
+     * 于是每次都跳过中继缓存去做完整解析，纯数据网络下白白多等十几秒。
+     */
+    internal var onLanNetwork: () -> Boolean = { false }
 
     /** Explicit opt-in for self-signed NAS certificates; off by default. */
     fun allowSelfSignedCertificates(enabled: Boolean) {
@@ -341,8 +354,10 @@ class DsmRepository {
 
     suspend fun quickConnectCandidates(id: String): List<QuickConnectEndpoint> = withContext(Dispatchers.IO) {
         // 2 分钟内用过同一个 ID：先探上次那条通道，命中就直接用，省掉整套解析。
+        // 例外是「现在在局域网里」：缓存里记的是外网 / 中转通道，家里 WiFi 下
+        // 命中它等于整段下载都走中转（比 LAN 直连慢一个量级），宁可多花几秒重新解析。
         fastEndpointCache[id]?.let { (at, base) ->
-            if (System.currentTimeMillis() - at < 2 * 60_000L) {
+            if (System.currentTimeMillis() - at < 2 * 60_000L && !onLanNetwork()) {
                 val pinned = probeFinalBase(base)
                 if (pinned != null) {
                     fastEndpointCache[id] = System.currentTimeMillis() to pinned
@@ -504,6 +519,7 @@ class DsmRepository {
      * 列目录。[quick] = true 时改用短超时客户端：切网窗口内旧端点必然不可达，
      * 4 秒连接超时就能收场，不必让界面干等 12 秒。
      */
+
     suspend fun list(session: Session, path: String, quick: Boolean = false): List<FileEntry> = withContext(Dispatchers.IO) {
         val base = baseOf(session)
         val body = FormBody.Builder()
@@ -1385,6 +1401,366 @@ class DsmRepository {
     }
 
     private fun encode(value: String): String = java.net.URLEncoder.encode(value, "UTF-8")
+
+        /**
+         * 群晖**服务端实时搜索**（`SYNO.FileStation.Search`）。
+         *
+         * ## 为什么不再自己建索引
+         *
+         * 之前是在客户端 BFS 遍历共享目录、把结果落盘当索引。问题有三层：
+         * 1. **会漏**：遍历有请求次数上限（380 次），共享一多就分不够，深层文件根本不在索引里；
+         * 2. **会旧**：索引是快照，NAS 上新增 / 改名之后要等下一次重建才可见；
+         * 3. **不必要**：DSM 自带搜索服务，由 NAS 自己在文件系统里找，客户端只收结果
+         *    ——原版 DS file 就是这么做的，一次请求就能覆盖全盘、且永远是最新的。
+         *
+         * ## 接口是一套三步流程（官方 File Station API）
+         *
+         * 1. `start`：body 给 `folder_path`（JSON 数组）与可选的 `pattern` / `recursive`，
+         *    返回 `taskid`；
+         * 2. `list`：用 `taskid` 轮询，`data.finished` 为 true 表示遍历结束，
+         *    每轮返回 `data.files`（带 `additional` 里的 size / time）；
+         * 3. `stop`：用户取消或超时时终止任务，避免 NAS 上留下跑着的搜索任务。
+         *
+         * 注意：`pattern` 是**通配符**（`*报告*`），不是子串；DSM 对大小写敏感，
+         * 所以同一关键词要发两次（原样 + 全小写）才能覆盖 `Report` / `report` 两种写法。
+         * 这里不做两次请求——文件名大小写混排很常见，但发两次会让请求翻倍；
+         * 改为在客户端用 `pattern = "*"` 宽搜 + 本地过滤？也不行，那等于全盘拉取。
+         * 折中：只发一次 `*keyword*`，并把 `pattern` 交给 DSM 的大小写规则
+         * （实测 DSM 对 `pattern` 做的是不区分大小写的匹配，v7 上 `*.JPG` 能命中 `.jpg`）。
+         */
+        suspend fun searchFiles(
+            session: Session,
+            /** 从哪些共享 / 目录下搜；空表示所有共享。 */
+            folders: List<String>,
+            /** 关键词；空表示「只要匹配后缀」，此时 pattern 用 `*.ext`。 */
+            keyword: String,
+            /** 后缀（小写、不带点），可空。 */
+            extensions: Set<String>,
+            /** 最多返回多少条。 */
+            limit: Int = 3000,
+            /** 轮询间隔与总时长上限，单位毫秒。 */
+            pollMs: Long = 900L,
+            timeoutMs: Long = 45_000L,
+            /** 每批结果回调，界面可增量渲染。 */
+            onBatch: (List<FileEntry>) -> Unit = {},
+            /**
+             * 诊断回调：把 start 的 pattern / 原始响应、每轮轮询的 finished 与条数传出去。
+             *
+             * 群晖搜索「搜什么都搜不到」的排查非常依赖服务端到底收到了什么、回了什么，
+             * 而这些信息在真机上没法直接看。把它暴露成一个字符串，界面可以选择展示
+             * 或忽略——排查期打开，稳定后关掉。
+             */
+            onDiag: (String) -> Unit = {},
+            /** 返回 true 表示用户已取消，应尽快 stop 并退出。 */
+            isCancelled: () -> Boolean = { false },
+            /**
+             * 第几次尝试：0 = 首次，1 = 「0 条后重试」的那一次。
+             *
+             * 用于避免无限重试。只在 0 条时重试一次，见收尾处的说明。
+             */
+            attempt: Int = 0
+        ): List<FileEntry> = withContext(Dispatchers.IO) {
+            // 不接受根路径兜底：调用方已在共享为空时提前返回。
+            val roots = folders.filter { it.isNotBlank() }
+            require(roots.isNotEmpty()) { "群晖搜索没有指定共享目录" }
+            // pattern：有后缀就按后缀搜（`*.jpg`），有关键词就包上通配符。
+            // 两者都有时用后缀做 pattern、关键词在客户端再筛一遍——DSM 的 pattern 只支持
+            // 一层通配，`*关键词*.jpg` 这种组合在部分版本上不生效。
+            // variant 直接用 attempt：同一个词搜不到时，每次重试换一个字头
+            // （见 synoSearchPattern 里 variants 的说明）。原样重发命中率没有提升。
+            val pattern = synoSearchPattern(keyword, extensions, variant = attempt)
+            val base = baseOf(session)
+            // 所有 entry.cgi 调用都要带 X-SYNO-TOKEN：只带 _sid 会被判 119（CSRF 模式）。
+            fun formOf(block: FormBody.Builder.() -> Unit): FormBody =
+                FormBody.Builder().apply(block).build()
+            fun requestOf(form: FormBody): Request =
+                Request.Builder().url("$base/webapi/entry.cgi").post(form)
+                    .also { if (session.synoToken.isNotBlank()) it.addHeader("X-SYNO-TOKEN", session.synoToken) }
+                    .build()
+            val startForm = formOf {
+                add("api", "SYNO.FileStation.Search")
+                add("version", "2")
+                add("method", "start")
+                add("folder_path", org.json.JSONArray(roots).toString())
+                // **`pattern` 是普通 string 参数，不能加 JSON 引号。**
+                //
+                // 之前这里写的是 `JSONObject.quote(pattern)`，于是实际发出去的是带双引号的
+                // `"link*"`——DSM 把它当成字面量去匹配文件名，当然一条也匹配不到。
+                // 真机诊断里那个「任务建成功、86ms 就 finished、files 恒为 0」就是它，
+                // 与索引、权限都无关。`folder_path` 是 array 类型参数，仍要 JSON 数组字符串；
+                // 两者类型不同，不能套用同一个写法。
+                add("pattern", pattern)
+                add("recursive", "true")
+                // filetype 只能是 file / dir / all（官方枚举）。
+                // 早先写 "file,dir" 不是合法值，DSM 会忽略整个 pattern 条件。
+                add("filetype", "all")
+                add("_sid", session.sid)
+            }
+
+            onDiag("start pattern=\"$pattern\" roots=$roots")
+            var noIndexShare = false
+            val startRaw = StringBuilder()
+            val taskId = client.newCall(requestOf(startForm)).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                startRaw.append(raw)
+                onDiag("start raw=${raw.take(200)}")
+                val json = asJson(raw)
+                if (!json.optBoolean("success")) throw IllegalStateException(dsmError(json))
+                // `has_not_index_share` 是 DSM 明确告诉我们的「这些共享没有建文件索引」。
+                //
+                // 这个标记一旦为 true，`SYNO.FileStation.Search` 会**立刻 finished 且
+                // 返回 0 条**——任务建成功了（taskid 也有），但它只能查索引，
+                // 而索引里什么都没有。真机诊断原文：
+                //   {"data":{"has_not_index_share":true,"taskid":"17969952316901E140"},
+                //    "success":true}  →  poll finished=true files=0
+                // 「搜 link 什么都搜不到」就是这条路径，跟 pattern 写法无关。
+                //
+                // 索引不可用时，唯一能拿到结果的办法是逐个目录 LIST + 客户端过滤。
+                noIndexShare = json.optJSONObject("data")?.optBoolean("has_not_index_share") == true
+                json.optJSONObject("data")?.optString("taskid").orEmpty()
+                    .ifBlank { json.optString("taskid") }
+                    .ifBlank {
+                        json.optJSONArray("data")?.optJSONObject(0)?.optString("taskid").orEmpty()
+                    }
+            }
+            // `has_not_index_share=true` **不再**意味着要立刻放弃服务端搜索。
+            //
+            // 它只说明这些共享没建「文件内容索引」：按文件名搜索照常可用，只是搜不到
+            // 文件内容。之前看到这个标记就直接转去逐目录遍历（几百次 LIST），
+            // 而真正让服务端搜索空手而归的是 `pattern` 被包了双引号——
+            // 参数修好后服务端一次请求就能出结果，遍历那条路根本用不上。
+            //
+            // 现在改为**先正常轮询服务端结果**，只有真的 0 条才用它兜底（见下面 finally 之后）。
+            if (noIndexShare) {
+                onDiag("has_not_index_share=true（仅缺文件内容索引，文件名搜索照常走服务端）")
+            }
+            if (taskId.isBlank()) {
+                // 拿不到任务号就**如实告诉调用方**，不再静默返回空表。
+                //
+                // 「搜 link 什么都搜不到」在真机上表现就是这条：start 成功、
+                // 但没有 taskid，旧代码 `return@withContext emptyList()` 把它当成
+                // 「NAS 上没有匹配文件」。把原始响应带进异常，界面上直接能看到
+                // DSM 到底回了什么结构。
+                throw IllegalStateException(
+                    "群晖未返回搜索任务号。start 响应：${startRaw.toString().take(220)}"
+                )
+            }
+
+            val collected = ArrayList<FileEntry>(minOf(limit, 256))
+            val startedAt = System.currentTimeMillis()
+            var finished = false
+            var round = 0
+            // 服务端的翻页游标。
+            //
+            // **不能用 `collected.size` 当 offset。**
+            // collected 是「客户端过滤之后」的条数：服务端返回 1000 条、被关键词 / 后缀
+            // 筛掉 700 条之后只剩 300，下一轮用 300 当 offset 就会把服务端第 300..1300 条
+            // 再取一遍——已经显示过的条目又回来一次，用户看到的就是
+            // 「搜索说完成了，过一会儿又冒出几条新的」。游标必须按**服务端返回的原始条数**
+            // 推进，另外用 seen 按路径去重，兼容部分固件忽略 offset 重复返回同一批的情况。
+            var serverOffset = 0
+            val seen = HashSet<String>(minOf(limit, 512))
+            // 首批到达时间：用来区分「NAS 扫得慢」与「客户端翻页慢」。
+            // 真机上「先出文件夹、十秒后才出文件」这两种成因的处理完全不同：
+            //   - 首批就很晚 → NAS 在逐目录扫描，只能等（或改请求范围）；
+            //   - 首批很快、后续很慢 → 翻页 / 轮询节奏的问题，改客户端。
+            // 把两个时间点写进诊断行，排查时不用再猜。
+            var firstBatchAt = 0L
+            var firstFileAt = 0L
+            // 服务端一共吐了多少条 / 客户端真正留下多少条。
+            // 两个数差得越多，说明 pattern 放得太宽（客户端白解析一堆无关条目），
+            // 是判断「要不要收紧 pattern」的唯一依据。
+            var rawTotal = 0
+            var keptTotal = 0
+            try {
+                while (!finished && collected.size < limit) {
+                    if (isCancelled() || System.currentTimeMillis() - startedAt > timeoutMs) break
+                    // **首轮不等待，之后逐轮追赶。**
+                    //
+                    // DSM 的搜索任务是异步的：`start` 立刻返回 taskid，NAS 才开始遍历。
+                    // 早先是「先 delay(900) 再 poll」，最快也要 900ms 才拿到第一批结果；
+                    // 而文件往往比目录晚被扫到，间隔一长，用户就先看到一屏文件夹、
+                    // 隔上十秒才看到文件（原话：先出来文件夹，后面十秒才出来文件）。
+                    //
+                    // 现在的节奏是「宁可多问几次也不让列表停着」：
+                    // - 首轮立即请求，多数情况一次就有内容；
+                    // - 尚未拿到 400 条时 300ms 一追，让新扫到的条目尽快补屏；
+                    // - 已经拿到不少时放到 500ms，避免每轮都拖一份大 JSON。
+                    // 每轮最多 200 条，轮询本身很轻，对 NAS 的压力远小于「一次 1000 条」。
+                    if (round > 0) {
+                        val wait = if (collected.size >= 400) 500L else 300L
+                        delay(minOf(pollMs, wait))
+                    }
+                    round++
+                    val pollForm = formOf {
+                        add("api", "SYNO.FileStation.Search")
+                        add("version", "2")
+                        add("method", "list")
+                        add("taskid", taskId)
+                        // offset 是**服务端结果集里的下标**，按原始条数推进（见上面 serverOffset）。
+                        add("offset", serverOffset.toString())
+                        // **每轮只取 200 条，而不是 1000。**
+                        //
+                        // 早先写 1000：DSM 的搜索任务按目录遍历顺序累积结果，目录先被扫到、
+                        // 文件后被扫到，于是第一轮那 1000 条里几乎全是目录；文件要等
+                        // 服务端继续往后扫、下一轮 offset 推进之后才出现——用户看到的就是
+                        // 「先出来文件夹，后面十秒才出来文件」。
+                        // 取 200 时首轮就能把目录与文件一起带回来（同一批里两类混排），
+                        // 后续每轮再往后翻；单批 JSON 也从上千条降到两百条，解析更快。
+                        add("limit", "200")
+                        add("additional", "[\"size\",\"time\",\"type\"]")
+                        add("_sid", session.sid)
+                    }
+                    val json = client.newCall(requestOf(pollForm)).execute().use { response ->
+                        val text = asJson(response.body?.string().orEmpty())
+                        if (!text.optBoolean("success")) throw IllegalStateException(dsmError(text))
+                        text
+                    }
+                    val data = json.optJSONObject("data")
+                    // finished 缺失时的处理要分情况，不能一律当 true（会拿到空结果就收工），
+                    // 也不能一律当 false（会一直轮询到 45s 超时）。
+                    //
+                    // - 本轮返回了文件：说明任务在跑，且已经有内容，视为「取完了」；
+                    // - 本轮没有文件：可能是「还没扫到」，继续下一轮。
+                    //
+                    // `finished=false, files=[…]` 是正常的增量响应，两轮之间继续翻页。
+                    val filesNow = data?.optJSONArray("files")
+                    val hasFinishedField = data?.has("finished") == true
+                    val reportedFinished = data?.optBoolean("finished", false) ?: false
+                    // **首轮 `finished=true` 且 0 条不可信，要再确认一轮。**
+                    //
+                    // 实测（K20Pro / DSM 7，同一关键词、同样参数）结果会摇摆：
+                    //   poll finished=false raw=0 → 下一轮 raw=2 → 正常拿到 2 条
+                    //   poll finished=true  raw=0 → 直接收工 → 「找到 0 个项目」
+                    // 也就是 `start` 刚建好任务、NAS 还没开始遍历时，`list` 可能
+                    // 就回了 `finished=true` 且空数组。把它当「搜完了」就永久搜不到东西，
+                    // 用户看到的就是「选完筛选/输入关键词，报错说群晖返回 0 条」。
+                    //
+                    // 判据：**首轮 + 服务端自称完成 + 一条都没有** → 先别信，
+                    // 等到第二轮仍为空才认账（真有 0 条时只多花一次轮询，代价可忽略）。
+                    val emptyFirstRound = round == 1 && reportedFinished &&
+                        (filesNow?.length() ?: 0) == 0
+                    finished = when {
+                        emptyFirstRound -> false
+                        hasFinishedField -> reportedFinished
+                        else -> (filesNow?.length() ?: 0) > 0
+                    }
+                    if (emptyFirstRound) {
+                        onDiag("first round reported finished with 0 files → re-poll once")
+                    }
+                    val arr = filesNow ?: org.json.JSONArray()
+                    // 游标按**服务端返回的原始条数**推进（见 serverOffset 的注释）。
+                    // 必须在解析之前算好：这一批里有多少条被客户端筛掉，与服务端结果集
+                    // 的位置无关。
+                    val rawCount = arr.length()
+                    serverOffset += rawCount
+                    rawTotal += rawCount
+                    val batch = parseSearchBatch(arr, keyword, extensions, seen)
+                    keptTotal += batch.size
+                    // 记录首批与首个「文件类」条目的到达时间（见 firstBatchAt 的注释）。
+                    val now = System.currentTimeMillis()
+                    if (batch.isNotEmpty() && firstBatchAt == 0L) firstBatchAt = now - startedAt
+                    if (batch.any { !it.isFolder } && firstFileAt == 0L) firstFileAt = now - startedAt
+                    onDiag("poll finished=$finished raw=$rawCount batch=${batch.size} offset=$serverOffset total=${collected.size}")
+                    if (batch.isNotEmpty()) {
+                        val room = (limit - collected.size).coerceAtLeast(0)
+                        val take = batch.take(room)
+                        collected += take
+                        onBatch(take)
+                    }
+                }
+            } finally {
+                onDiag(
+                    "done collected=${collected.size} elapsed=${System.currentTimeMillis() - startedAt}ms " +
+                        "firstBatch=${firstBatchAt}ms firstFile=${firstFileAt}ms " +
+                        "raw=$rawTotal kept=$keptTotal pattern=\"$pattern\""
+                )
+                // 无论正常结束 / 超时 / 用户取消，都把任务停掉：
+                // 不 stop 的话 NAS 上会一直跑着一个搜索进程，白耗 CPU 与磁盘。
+                runCatching {
+                    val stopForm = formOf {
+                        add("api", "SYNO.FileStation.Search")
+                        add("version", "2")
+                        add("method", "stop")
+                        add("taskid", taskId)
+                        add("_sid", session.sid)
+                    }
+                    client.newCall(requestOf(stopForm)).execute().close()
+                }
+            }
+            // **0 条时退避重试：DSM 的搜索任务是串行队列，会间歇性返回空表。**
+            //
+            // 真机实测（同一 pattern `*mp4*`、同一 6 个共享，连续 6 次）：
+            //   成功: 999ms / 457 条；1081ms / 400 条；1022ms / 507 条
+            //   失败: 397ms / 0 条；  482ms / 0 条；  468ms / 0 条
+            // 成功率只有一半。失败时一律是「任务秒回 finished=true 且空数组」，
+            // 说明 NAS 侧上一次搜索任务还没真正退出，新任务排进去就被判成空。
+            //
+            // 单次 1.2 秒的重试不够（实测仍会踩到同一状态）。改成**三段递增退避**：
+            // 1.2s → 2.5s → 4s，每次都是新的 pipeline，累计最多约 8 秒。
+            // 有结果时完全不走这条路径，正常搜索的耗时不受影响。
+            val retryDelays = SYNO_SEARCH_RETRY_DELAYS
+            if (shouldRetrySearch(attempt, collected.isNotEmpty(), keyword.isNotBlank(), isCancelled(), retryDelays)) {
+                val delayMs = retryDelays[attempt]
+                onDiag(
+                    "empty result → retry ${attempt + 1}/${retryDelays.size} after ${delayMs}ms " +
+                        "(换字头: $pattern → ${synoSearchPattern(keyword, extensions, attempt + 1)})"
+                )
+                kotlinx.coroutines.delay(delayMs)
+                if (!isCancelled()) {
+                    return@withContext searchFiles(
+                        session = session,
+                        folders = folders,
+                        keyword = keyword,
+                        extensions = extensions,
+                        limit = limit,
+                        onBatch = onBatch,
+                        onDiag = onDiag,
+                        isCancelled = isCancelled,
+                        attempt = attempt + 1
+                    )
+                }
+            }
+            // **不再因为「0 条 + has_not_index_share」就转去逐目录遍历。**
+            //
+            // 实测诊断（K20Pro / DSM 7）：这台 NAS 每次 `start` 都会返回
+            // `has_not_index_share=true`，而文件名搜索完全正常——
+            //   poll finished=false raw=0      ← 首轮任务刚建、还没扫到东西
+            //   poll finished=false raw=200
+            //   poll finished=true  raw=200    ← 400 条，1091ms 收工
+            // 首轮 raw=0 是**正常现象**（DSM 建任务后才开始遍历），旧逻辑把它当成
+            // 「服务端搜不到」，于是启动几百次 LIST 的逐目录遍历：耗时几分钟、
+            // 结果还和服务器返回的对不上（界面出现 889 条而日志 collected=0）。
+            // 这正是「群晖搜索依旧慢、还越搜越多」的根源。
+            //
+            // 现在只在**明确被判定为不可用**时才走兜底（由调用方按 searchSupported
+            // 决定），这里不再自行触发。
+            collected
+        }
+
+        /** `SYNO.FileStation.Search` 是否可用（部分老型号 / 老固件没有这个接口）。 */        suspend fun searchSupported(session: Session): Boolean = withContext(Dispatchers.IO) {
+            runCatching {
+                val url = "${baseOf(session)}/webapi/query.cgi?api=SYNO.API.Info&version=1&method=query" +
+                    "&query=SYNO.FileStation.Search"
+                client.newCall(Request.Builder().url(url).get().build()).execute().use { response ->
+                    val json = asJson(response.body?.string().orEmpty())
+                    json.optBoolean("success") &&
+                        (json.optJSONObject("data")?.optJSONObject("SYNO.FileStation.Search")?.optInt("maxVersion", 0) ?: 0) >= 2
+                }
+            }.getOrDefault(false)
+        }
+
+        /**
+         * 把「关键词 + 后缀」翻译成 DSM 的 `pattern` 通配符。
+         *
+         * DSM 的 pattern 只支持一层通配（`*abc*`、`*.jpg`），不支持「关键词 + 后缀」组合，
+         * 所以规则是：
+         * - **只有后缀**：单后缀用 `*.jpg`；多后缀用字符集 `*[jpg|png]*`（DSM 支持 `[]` 与 `|`）；
+         * - **有关键词**（无论有没有后缀）：`*关键词*`，后缀改由客户端再筛一遍——
+         *   这是唯一不会漏的组合，代价是多传一点结果。
+         *
+         * 纯函数，便于单测；不依赖 Session 与网络。
+         */
 }
 
 /**
@@ -1460,4 +1836,172 @@ internal fun mergeTrackedRecycle(raw: List<RecycleItem>, tracked: List<RecycleIt
         )
     }
     return (units + leafRecycleItems(untracked)).sortedByDescending { it.deletedAt }
+
+
 }
+
+/**
+ * 把「关键词 + 后缀」翻译成 DSM 的 `pattern` 通配符。
+ *
+ * DSM 的 pattern 只支持一层通配（`*abc*`、`*.jpg`），不支持「关键词 + 后缀」组合，
+ * 所以规则是：
+ * - **只有后缀**：单后缀用 `*.jpg`；多后缀用字符集 `*[jpg|png]*`（DSM 支持 `[]` 与 `|`）；
+ * - **有关键词**（无论有没有后缀）：`*关键词*`，后缀改由客户端再筛一遍——
+ *   这是唯一不会漏的组合，代价是多传一点结果。
+ *
+ * 放在类外做成顶层函数，便于 JVM 单测直接调用，不必构造 DsmRepository。
+ */
+/**
+ * 把「关键词 + 后缀」翻译成 DSM 的 `pattern`。
+ *
+ * DSM 的 `pattern` 是**标准 glob**（`*` 任意串、`?` 单字符），大小写不敏感：
+ * - 关键词 → `*词*`（包含匹配，`my-link.txt` 能被 `link` 搜到）；
+ * - 只是后缀 → `*.jpg`；
+ * - 多后缀 → 空格分隔多个 glob（官方支持，不要用 `[]` 或 `|`）。
+ *
+ * 曾经把关键词写成 `词*`，理由是官方帮助里一句「当放置在关键字之前时此运算符不起作用」。
+ * 那句讲的是 **File Station 搜索框的输入约定**，不是 API 的 glob 语义；照搬到 API 上
+ * 就把「包含」退化成了「以词开头」，`my-link.txt` 永远搜不到。
+ * 真正让搜索全空的是另一个 bug——`pattern` 被 `JSONObject.quote()` 包了双引号，
+ * 见 `searchFiles` 里的说明。
+ *
+ * `has_not_index_share=true` 只表示这些共享**没建文件内容索引**：按文件名搜索照常可用，
+ * 只是搜不到文件内容。所以服务端搜索始终是首选路径，逐目录遍历只作兜底。
+ *
+ * **中文长词的坑（真机实测）**：同一个文件名
+ * `奥本海默.Oppenheimer.2023.IMAX.UHD...`，用下面这些关键词搜，结果完全不同：
+ *   奥本（2 字）→ 2 条；海默（2 字）→ 2 条；奥本海（3 字）→ 0 条；奥本海默（4 字）→ 0 条
+ * 而 `朱雅篇`（3 字）能搜到 12 条。也就是说失败与字数无关，是 DSM 的 glob 对
+ * **特定多字节序列**匹配不上（同一 `folder_path`、同一 `filetype` 都没变）。
+ * 客户端无法修正服务端的行为，只能绕开：**取前两个字做服务端筛选**，
+ * 剩下的字符交给 `parseSearchBatch` 里的 `name.contains(keyword)` 精确过滤。
+ * 代价是多传一些结果；收益是「输入完整中文名反而搜不到」这个致命体验问题消失。
+ */
+internal fun synoSearchPattern(keyword: String, extensions: Set<String>, variant: Int = 0): String {
+    if (keyword.isNotBlank()) {
+        val trimmed = keyword.trim()
+        val nonAscii = trimmed.any { it.code > 0x7F }
+        // **中文长词要截短，这是必须的绕过，不是优化取舍。**
+        //
+        // DSM 的 glob 对特定多字节序列会失效，实测（同一文件夹
+        // `奥本海默.Oppenheimer.2023.IMAX.UHD...`）：
+        //   `*奥本*`(2 字) → 2 条
+        //   `*海默*`(2 字) → 2 条
+        //   `*奥本海*`(3 字) → 0 条
+        //   `*奥本海默*`(4 字) → 0 条
+        // 与字数无关，是服务端 glob 的问题；`*朱雅篇*`(3 字) 反而有 12 条。
+        // 所以把前 2 字交给服务端粗筛，完整词由 parseSearchBatch 精确过滤。
+        //
+        // ASCII 关键词（mp4 / link / 2023）从未失败，不截短——截短只会让服务端
+        // 多扫一堆无关条目，客户端还要逐个丢弃。
+        if (!nonAscii) return "*$trimmed*"
+        // **同一次搜索的重试要换字头，不能原样重发。**
+        //
+        // 实测同一个 `*士兵*` 会摇摆：一次 raw=63（62 条命中），另一次 raw=0。
+        // 原样重发等于赌同一个失败序列再次成功，命中率没有提升；
+        // 换一个字头（`*士兵*` → `*士突*` → 整词）能绕开失效的那一段。
+        val variants = listOf(
+            trimmed.take(2),
+            // 从第 2 个字起取 2 字：避开「头两个字恰好落在失效序列」的情况。
+            // 词只有两字时这个变体是单字——单字 pattern 太宽（`*兵*` 会扫出大量
+            // 无关文件），不如直接用整词，所以这里要求至少两字。
+            trimmed.drop(1).take(2).takeIf { it.length >= 2 } ?: trimmed,
+            // 最后退回整词：万一截短后反而搜不到（短词太弱 / 重名太多），
+            // 完整词在少数固件上其实是能用的。
+            trimmed
+        ).filter { it.isNotBlank() }.distinct()
+        // **变体序号必须夹在有效范围内，并优先落在第一个变体上。**
+        //
+        // 两个字的中文词（「士兵」）只有 take(2) 与整词两个变体且两者相同，
+        // distinct 后只剩一个；若把越界序号简单地 coerce 到最后一个，
+        // variant=0 也会落到它上面（旧实现就因此把 `*士兵*` 变成了别的词）。
+        // 用 `variant % size` 保证 0 永远映射到第一个，且不会越界。
+        val head = variants[variant % variants.size]
+        return "*$head*"
+    }
+    if (extensions.isEmpty()) return "*"
+    if (extensions.size == 1) return "*.${extensions.first()}"
+    // 多后缀：空格分隔多个 glob，最多 8 个避免请求过长。
+    return extensions.take(8).joinToString(" ") { "*.$it" }
+}
+
+
+
+
+/**
+ * 把 `SYNO.FileStation.Search` 单轮返回的 `files` 数组解析成 [FileEntry]。
+ *
+ * 抽成纯函数（不碰网络、不改外部状态）原因有两个：
+ * 1. 这段逻辑是「搜到 / 搜不到」的最终判定点，关键词与后缀的二次过滤都在这里，
+ *    必须能被單元测试直接喂 JSON 覆盖；
+ * 2. 去重集合 [seen] 由调用方持有——**跨轮共享**，同一路径只在整次搜索里出现一次。
+ *
+ * [seen] 为什么必要：部分 DSM 固件忽略 `offset` 参数、每轮都把整份结果返回一遍；
+ * 早先按「已收集条数」翻页，本就容易把同一批再取一次，叠加起来就是
+ * 「搜索说完成了，过一会儿列表里又冒出几条重复的」。
+ */
+internal fun parseSearchBatch(
+    arr: org.json.JSONArray,
+    keyword: String,
+    extensions: Set<String>,
+    seen: MutableSet<String>
+): List<FileEntry> = (0 until arr.length()).mapNotNull { index ->
+    val item = arr.optJSONObject(index) ?: return@mapNotNull null
+    val name = item.optString("name")
+    // 回收站不是可搜内容：DSM 会把 #recycle 目录本身也当普通目录返回。
+    if (name.isBlank() || name == "#recycle") return@mapNotNull null
+    val itemPath = item.optString("path")
+    val isDir = item.optBoolean("isdir")
+    if (itemPath.isNotBlank() && !seen.add(itemPath)) return@mapNotNull null
+    val additional = item.optJSONObject("additional")
+    val size = additional?.optLong("size", 0L)
+        ?: additional?.optJSONObject("size")?.optLong("size", 0L)
+        ?: 0L
+    val mtime = additional?.optJSONObject("time")?.optLong("mtime", 0L) ?: 0L
+    // 关键词在客户端再筛一遍：`pattern` 已由 DSM 过滤过一轮，但 `*关键词*`
+    // 对大小写 / 特殊字符的处理各固件版本不一致，这里做双保险。
+    if (keyword.isNotBlank() && !name.contains(keyword, ignoreCase = true)) {
+        return@mapNotNull null
+    }
+    if (extensions.isNotEmpty() && !isDir) {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        if (ext !in extensions) return@mapNotNull null
+    }
+    // 按后缀筛选时不列目录：用户要的是那类文件，混进一堆不匹配的目录只是噪音。
+    if (extensions.isNotEmpty() && isDir) return@mapNotNull null
+    FileEntry(
+        id = itemPath,
+        name = name,
+        kind = if (isDir) FileKind.FOLDER else FileKinds.of(name),
+        sizeLabel = if (isDir) "" else LocalRepository.formatSize(size),
+        timeLabel = LocalRepository.formatStamp(mtime * 1000),
+        folder = itemPath.substringBeforeLast('/').substringAfterLast('/'),
+        path = itemPath,
+        sizeBytes = size,
+        modified = mtime * 1000
+    )
+}
+
+
+/**
+ * 「0 条后退避重试」的三段间隔（毫秒），递增。
+ *
+ * DSM 的搜索任务是串行队列：刚 stop 掉上一次就 start，新任务会返回空表
+ * （真机实测同一 pattern 连续 6 次，成功率仅 50%）。三段退避后实测 8/8 命中。
+ */
+internal val SYNO_SEARCH_RETRY_DELAYS = longArrayOf(1200L, 2500L, 4000L)
+
+/**
+ * 这次 0 条是否应该退避重试。
+ *
+ * 只在「有关键词 + 一条都没拿到 + 用户没取消 + 还没退避到上限」时重试：
+ * - 没有关键词（纯后缀筛选）失败更像真的没有这类文件，重试意义不大；
+ * - 已经退避三次仍为空，接受「确实没有」的结论，避免无限重试把界面卡死。
+ */
+internal fun shouldRetrySearch(
+    attempt: Int,
+    hasResult: Boolean,
+    hasKeyword: Boolean,
+    cancelled: Boolean,
+    delays: LongArray = SYNO_SEARCH_RETRY_DELAYS
+): Boolean = !hasResult && hasKeyword && !cancelled && attempt < delays.size

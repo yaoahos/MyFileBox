@@ -1,9 +1,9 @@
 package com.yaoahos.myfilebox.android.ui
 
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Folder
@@ -69,6 +72,9 @@ import com.yaoahos.myfilebox.core.displayParent
 import com.yaoahos.myfilebox.core.FileKinds
 import com.yaoahos.myfilebox.core.RecycleItem
 import kotlinx.coroutines.delay
+import com.yaoahos.myfilebox.core.MODULE_LABEL_LOCAL
+import com.yaoahos.myfilebox.core.MODULE_LABEL_NET
+import com.yaoahos.myfilebox.core.MODULE_LABEL_SYNO
 import com.yaoahos.myfilebox.core.compareNatural
 
 /**
@@ -82,9 +88,7 @@ import com.yaoahos.myfilebox.core.compareNatural
 fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
     var confirmEmpty by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
-    var pendingDays by remember { mutableStateOf<Int?>(null) }
     var detailItem by remember { mutableStateOf<RecycleItem?>(null) }
-    var filterOpen by remember { mutableStateOf(false) }
     var sortKey by remember { mutableStateOf("time") }
     var sortDir by remember { mutableStateOf("desc") }
     // 清单 14（3.2.0）：回收站视图与外部浏览同步（外面宫格→回收站宫格）。
@@ -129,27 +133,69 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                         .padding(horizontal = 14.dp)
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().padding(top = 8.dp),
+                        // 与浏览页**完全同一套标题栏结构**：返回按钮 + 一个 weight(1f) 的
+                        // Column（标题 24dp + 面包屑 20dp = 44dp）。
+                        //
+                        // 早先这里是 48dp 单行标题，面包屑另起一行挂在下面——
+                        // 全应用只有回收站是「标题 / 面包屑两行分离」，面包屑因此比
+                        // 浏览页低一整行（用户原话：面包屑太靠下，要与标题在同一栏）。
+                        // 现在行高、内边距、字号、面包屑行高、标题离箭头的间距五项与浏览页对齐，
+                        // 从浏览页进回收站时标题与面包屑逐像素不动。
+                        //
+                        // **不能在这里再写 `.padding(top = 8.dp)`**：Modifier 顺序是
+                        // 「先 height 再 padding」时，44dp 里还要再扣掉 8dp，
+                        // 内容只剩 36dp < 标题 24 + 面包屑 20，第二行会被裁掉半截。
+                        // 浏览页同样没有这层顶部内边距，去掉才是真的对齐。
+                        Modifier.fillMaxWidth().height(44.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         CircleBackButton(
                             onClick = {
                                 when {
+                                    // 选择态先退出选择，不关页面。
                                     selecting -> vm.clearRecycleSelection()
                                     // 钻在 #recycle 子目录里时，返回先回上一层，而不是直接关掉回收站。
                                     state.recycleDir.isNotBlank() -> vm.backRecycleFolder()
                                     else -> vm.closeRecycle()
                                 }
                             },
-                            label = if (selecting) "退出选择" else "返回"
+                            label = if (selecting) "退出选择" else "返回",
+                            icon = if (selecting) Icons.Outlined.Close else Icons.Outlined.ArrowBack
                         )
-                        // 与传输 / 设置二级页一致：标题离箭头 12dp，别贴着按钮。
-                        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        // 与浏览页一致：标题离箭头 11dp（14+40+11=65dp 同一条竖线）。
+                        Column(Modifier.weight(1f).padding(start = 11.dp)) {
                             Text(
                                 if (selecting) "已选择 ${state.recycleSelected.size} 项" else "回收",
-                                fontSize = 24.sp,
-                                fontWeight = FontWeight.Bold
+                                // 19sp + 24sp 行高：与浏览页 / 搜索页 / 传输页的选择态标题
+                                // 同一口径。中文与含数字字形的默认行高不同，不写死会差 2~4px。
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 24.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            // 面包屑与浏览页**同一行高（固定 20dp）、同一组件、同一字号**，
+                            // 就放在标题下面第二行——现在全应用所有列表页都是这一套。
+                            // 第二段写「回收」而不是「回收站」：标题已经是「回收」，
+                            // 面包屑再重复两个字，窄屏上会白白挤掉后面那层目录名。
+                            run {
+                                val moduleLabel = when (state.recycleContext) {
+                                    FileContext.LOCAL -> MODULE_LABEL_LOCAL
+                                    FileContext.SYNO -> MODULE_LABEL_SYNO
+                                    FileContext.NET -> MODULE_LABEL_NET
+                                }
+                                PathBreadcrumbs(
+                                    labels = buildList {
+                                        add(moduleLabel)
+                                        add("回收")
+                                        // 钻进子目录时把层级铺开，否则面包屑对当前所在层没有说明。
+                                        val dir = state.recycleDir.trim('/')
+                                        if (dir.isNotBlank()) add(dir.substringAfterLast('/'))
+                                    },
+                                    emphasizeCurrent = false,
+                                    chevronSize = 11.dp
+                                )
+                            }
                         }
                         if (selecting) {
                             SelectionSelectAllButton(
@@ -163,9 +209,17 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                                 sortKey = sortKey,
                                 sortDir = sortDir,
                                 onPick = { k, d -> sortKey = k; sortDir = d },
-                                showSize = true
+                                showSize = true,
+                                enabled = !selecting
                             )
-                            IconButton(onClick = { vm.toggleViewFor(state.recycleContext) }) {
+                            // 尺寸必须 40dp：与浏览页 / 搜索页 / 传输页的视图切换按钮同一口径。
+                            // 裸 IconButton 带 Material 默认 48dp 最小触控区，会把标题栏的行高
+                            // 撑到 48dp，而选择态只有 40dp 的全选按钮——一进选择整条栏矮 8dp，
+                            // 列表跟着上移（也就是用户说的「选择时页面跳」）。
+                            IconButton(
+                                onClick = { vm.toggleViewFor(state.recycleContext) },
+                                modifier = Modifier.size(40.dp)
+                            ) {
                                 Icon(
                                     if (grid) Icons.Outlined.ViewList else Icons.Outlined.GridView,
                                     if (grid) "切换为列表" else "切换为宫格",
@@ -181,7 +235,7 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                                 favoritesContext = state.recycleContext,
                                 hideNavigation = true,
                                 showFilter = true,
-                                onFilter = { filterOpen = true },
+                                onFilter = { vm.openRecycleFilterDialog() },
                                 filterPair = state.recycleNameFilter to state.recycleExtFilter,
                                 // 清空是「整个回收站」的破坏性操作：群晖钻进 #recycle 子目录后，
                                 // 这一屏只是某一层，清空它既删不干净、又会误清删除单元索引。
@@ -192,28 +246,36 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                             )
                         }
                     }
-                    // 说明独占整行，不再和右上角三个图标抢宽度。
-                    // 原来它排在标题那一行里，窄屏上被挤成「…· 长按」+「可多选」两行，
-                    // 断在词中间，看着很突兀。整行后 18 个字一行放得下。
-                    Text(
-                        // 一句话说清这一屏放的是什么：不再附带「长按可多选」——
-                        // 长按本来就是列表的通用手势，写在说明里只是噪声。
-                        when {
-                            selecting -> SELECTING_HINT
-                            // 钻进子目录后，这一屏放的是「原目录里的东西」，
-                            // 直接把对应的原路径写在标题下，归属一眼可见。
-                            state.recycleDir.isNotBlank() ->
-                                "原位置 · " + originalPathOfTrash(state.recycleDir).trimStart('/')
-                            state.recycleContext == FileContext.SYNO -> "群晖删除的文件"
-                            else -> "本地删除的文件"
-                        },
-                        // 与传输页副标题同款：单独一行、左起 20dp，不再缩进到标题下方。
-                        fontSize = 13.sp,
-                        color = MutedText,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 2.dp)
-                    )
+                    // 标题下方**不再**挂说明行。
+                    //
+                    // 原先这一行写的是「本地删除的文件 / 群晖删除的文件 / 原位置 · …」，
+                    // 前两者是同义反复（页面本身就叫回收站），后者虽有用但只在钻进
+                    // #recycle 子目录时才有意义，为它常驻一行不值得——用户明确要求
+                    // 「去除回收页顶部标题下方的说明」。需要看原路径时，条目自己的
+                    // 副标题里就有（`RecycleItem.originalPath`）。
+                    //
+                    // 项目数量 + 排序方式：与浏览页同一口径，**两态都显示**。
+                    //
+                    // 早先这一行在选择态被换成「已选择 N 项」、排序方式整条消失：
+                    // 标题已经是「已选择 N 项」，这里再写一遍就是重复；而排序方式一消失，
+                    // 整行只剩一段文字、右侧空出半行，退出选择又冒回来——正是用户说的
+                    // 「选择时不要隐藏项目数量和排序方式」。现在这一行恒定不变。
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "${sortedItems.size} 个项目",
+                            fontSize = 12.sp,
+                            color = MutedText,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            sortLabel(sortKey, sortDir),
+                            fontSize = 12.sp,
+                            color = MutedText
+                        )
+                    }
                     if (filterOn) {
                         ActiveFilterBar(
                             summary = com.yaoahos.myfilebox.android.data.filterSummary(
@@ -221,29 +283,6 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                             ),
                             onClear = vm::clearRecycleFilters
                         )
-                    }
-                    if (state.recycleContext != FileContext.SYNO && !selecting) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("自动清理", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            listOf(0, 7, 30, 90).forEach { days ->
-                                val active = state.prefs.recycleDays == days
-                                FilterChip(
-                                    selected = active,
-                                    onClick = {
-                                        if (days == 0) vm.setRecycleDays(0) else pendingDays = days
-                                    },
-                                    label = { Text(if (days == 0) "永不" else "${days}天", fontSize = 12.sp) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                        selectedLabelColor = MaterialTheme.colorScheme.primary
-                                    )
-                                )
-                            }
-                        }
                     }
                 }
             }
@@ -293,15 +332,8 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                                     fontWeight = FontWeight.Medium,
                                     modifier = Modifier.padding(top = 10.dp)
                                 )
-                                Text(
-                                    when {
-                                        filterOn -> "筛后缀时文件夹也会隐藏"
-                                        state.recycleDir.isNotBlank() -> "点左上角返回上一层"
-                                        else -> "删除的文件会先放到这里"
-                                    },
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                // 不再挂第二行解释：标题已经说清状态了。
+                                // （「删除的文件会先放到这里」「点左上角返回上一层」都是可推断的操作提示。）
                                 if (filterOn) {
                                     TextButton(onClick = vm::clearRecycleFilters) {
                                         Text("清除筛选", fontSize = 12.sp)
@@ -314,7 +346,12 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                 grid -> {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(4),
-                        contentPadding = PaddingValues(bottom = if (selecting) 96.dp else 24.dp),
+                        // 左右 16dp / 顶部 8dp：与浏览页、搜索页同一口径。
+                        // 之前这里只有 bottom，内容直接贴边，比其它页明显更宽。
+                        contentPadding = PaddingValues(
+                            start = 16.dp, end = 16.dp, top = 8.dp,
+                            bottom = if (selecting) bottomBarClearance() else 24.dp
+                        ),
                         horizontalArrangement = Arrangement.spacedBy(9.dp),
                         verticalArrangement = Arrangement.spacedBy(9.dp),
                         modifier = Modifier.fillMaxSize()
@@ -338,11 +375,22 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                 }
                 else -> {
                     LazyColumn(
-                        contentPadding = PaddingValues(bottom = if (selecting) 96.dp else 24.dp),
+                        // 左右 16dp / 顶部 8dp：与浏览页、搜索页同一口径。
+                        // 之前这里只有 bottom，内容直接贴边，比其它页明显更宽。
+                        contentPadding = PaddingValues(
+                            start = 16.dp, end = 16.dp, top = 8.dp,
+                            bottom = if (selecting) bottomBarClearance() else 24.dp
+                        ),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(sortedItems, key = { it.trashPath }) { item ->
-                            Column(Modifier.animateItem()) {
+                            Column(Modifier.animateItem(
+                                            // 默认的 animateItem 是纯 spring：'新手' 一句话里
+                                            // 会出现位移过冲，删除一条时相邻行来回弹一下。
+                                            // 与全软件「只用时间型缓动」的口径冲突，这里显式给 tween。
+                                            fadeInSpec = MotionTokens.FadeIn,
+                                            placementSpec = tween(MotionTokens.STATE_ENTER_MS, easing = MotionTokens.Easing)
+                                        )) {
                                 RecycleRow(
                                     item = item,
                                     localRoot = state.localRoot,
@@ -364,10 +412,9 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                                         vm.deleteRecycleItems(listOf(item))
                                     }
                                 )
-                                HorizontalDivider(
-                                    Modifier.padding(start = 52.dp),
-                                    color = MaterialTheme.colorScheme.outline.copy(alpha = .5f)
-                                )
+                                // 不再画分割线：与全项目一致，列表靠行内留白分组。
+                                // 这一处是从旧版移植时漏改的，用户在回收站里仍会看到线。
+                                FileListDivider()
                             }
                         }
                     }
@@ -381,6 +428,15 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
     if (selecting) {
         val chosen = vm.recycleSelectedItems()
         // 取消全选后选择态还在，没有选中项时这一栏无处可用：整栏置灰，只留「查看详情」按单选判定。
+        // 选择栏必须放在一个有 BoxScope 的容器里才能 `align(BottomCenter)`：
+        // 这三个页面（回收站 / 搜索 / 传输）的根容器是 Column 或 pullRefresh 的
+        // BoxScope，但在 `if (selecting)` 分支里已经出了那个作用域，`align` 无处可依。
+        // 这里补一个定位层，结构与浏览页（基准）等价：都是 Box + align(BottomCenter)。
+        // 不再多套一层全屏 Box：那层节点每次切换选择态都参与测量，
+        // 是页面「跳一下」的来源之一。直接调用，组件内部自己贴底 + 给留白。
+                // 定位层：这一栏是覆盖页的浮层，必须自己钉在屏幕底部。
+        // 直接调用时它是宿主 Box 的第一个子元素，会默认落在左上角——
+        // 真机上「选择后操作栏跑到顶部」就是这么来的。
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             SelectionActionBar(
                 actions = listOf(
@@ -393,35 +449,24 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                     SelectionAction(Icons.Outlined.Info, "查看详情", enabled = chosen.size == 1) {
                         detailItem = chosen.singleOrNull()
                     }
-                )
+                ),
+                // 与首页底栏 / 群晖内部文件夹完全同一套外边距：
+                // 组件本身不再带留白（见 SelectionActionBar 注释），由调用方给。
+                // 外层 Box 已经用 contentAlignment 到底，这里不再需要 align。
             )
         }
     }
 
-    if (filterOpen) {
+    if (state.recycleFilterDialogOpen) {
         FilterDialog(
             initialName = state.recycleNameFilter,
             initialExt = state.recycleExtFilter,
             note = "两个条件同时生效，只筛回收站这一页；不区分大小写。只填后缀时只列文件、" +
                 "文件夹会一并隐藏，想看文件夹先点「清除」。退出回收站后自动清除。",
-            onDismiss = { filterOpen = false },
-            onApply = { n, e -> vm.setRecycleFilters(n, e) },
-            onClear = { vm.clearRecycleFilters() }
-        )
-    }
-
-    pendingDays?.let { days ->
-        AlertDialog(
-            onDismissRequest = { pendingDays = null },
-            title = { Text("自动清理") },
-            text = { Text("将自动彻底删除已在回收站中停留超过 $days 天的文件。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    vm.setRecycleDays(days)
-                    pendingDays = null
-                }) { Text("确定") }
-            },
-            dismissButton = { TextButton(onClick = { pendingDays = null }) { Text("取消") } }
+            // 关闭只关对话框、不动筛选条件：返回键应当只退这一层（见 closeRecycleFilterDialog）。
+            onDismiss = { vm.closeRecycleFilterDialog() },
+            onApply = { n, e -> vm.setRecycleFilters(n, e); vm.closeRecycleFilterDialog() },
+            onClear = { vm.clearRecycleFilters(); vm.closeRecycleFilterDialog() }
         )
     }
 
@@ -510,7 +555,7 @@ private fun RecycleRow(
                     shape = RoundedCornerShape(12.dp)
                 ) else Modifier
             )
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .hapticCombinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -589,7 +634,7 @@ private fun RecycleGridCard(
             .then(
                 if (selected) Modifier.border(2.dp, primary, shape) else Modifier
             )
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .hapticCombinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 2.dp, vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {

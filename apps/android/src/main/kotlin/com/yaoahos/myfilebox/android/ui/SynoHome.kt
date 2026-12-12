@@ -180,7 +180,7 @@ internal fun SynoHome(state: MyFileBoxState, vm: AppViewModel, onVolume: () -> U
                 count = 0
             )
         }).filter {
-            itemMatchesFilter(it.name, true, state.nameFilter, state.extensionFilter)
+            itemMatchesFilter(it.name, true, state.homeNameFilter, state.homeExtensionFilter)
         }
         Column(Modifier.fillMaxSize().statusBarsPadding().pullRefreshArea()) {
         // 顶栏固定（3.9.16）：共享文件夹多时也能随时点搜索 / 账号 / 更多。
@@ -216,9 +216,9 @@ internal fun SynoHome(state: MyFileBoxState, vm: AppViewModel, onVolume: () -> U
         LazyColumn(
             state = LocalPageListState.current,
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(bottom = BottomBarClearance)
+            contentPadding = PaddingValues(bottom = bottomBarClearance())
         ) {
-            if (state.nameFilter.isNotBlank() || state.extensionFilter.isNotBlank()) {
+            if (state.homeNameFilter.isNotBlank() || state.homeExtensionFilter.isNotBlank()) {
                 item { ActiveFilterBar(vm, matched = shareCards.size, total = state.shares.size) }
             }
             modules.forEach { key ->
@@ -239,7 +239,7 @@ internal fun SynoHome(state: MyFileBoxState, vm: AppViewModel, onVolume: () -> U
                             }
                             // 共享文件夹同理：筛没了要说清楚是筛没了。
                             if (shareCards.isEmpty() &&
-                                (state.nameFilter.isNotBlank() || state.extensionFilter.isNotBlank())
+                                (state.homeNameFilter.isNotBlank() || state.homeExtensionFilter.isNotBlank())
                             ) {
                                 FilterEmptyHint(vm)
                             } else if (shareCards.isEmpty() && state.synoLoading && !state.connectHint) {
@@ -348,7 +348,7 @@ private fun NasCard(session: Session?, volume: Volume?, onVolume: () -> Unit) {
                 }
                 Column(Modifier.weight(1f).padding(start = 11.dp)) {
                     Text("PRIVATE CLOUD  ·  在线", color = Color.White.copy(alpha = 0.82f), fontSize = 12.sp, letterSpacing = 1.2.sp)
-                    Text("${session?.name ?: "Leo"} 的私有云", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text("${session?.name ?: ""} 的私有云", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 }
                 Surface(
                     onClick = onVolume,
@@ -361,22 +361,40 @@ private fun NasCard(session: Session?, volume: Volume?, onVolume: () -> Unit) {
                     }
                 }
             }
-            Text("${session?.server ?: "192.168.1.100:5001"} · HTTPS", color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp))
+            Text(session?.server?.let { "$it · HTTPS" } ?: "群晖 NAS", color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp))
             Row(Modifier.fillMaxWidth().padding(top = 5.dp), verticalAlignment = Alignment.Bottom) {
-                Text("%.2f TB".format(volume?.usedTb ?: 2.42), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.8).sp)
-                Text(" / %.0f TB".format(volume?.totalTb ?: 4.0), color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp, modifier = Modifier.padding(bottom = 5.dp))
+                // 容量只在拿到真实数据时显示；没有数据时留「—」，不要用虚构数字兜底
+                // ——那会让用户以为看到的是自己 NAS 的真实用量。
+                Text(
+                    volume?.let { "%.2f TB".format(it.usedTb) } ?: "—",
+                    color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.8).sp
+                )
+                Text(
+                    volume?.let { " / %.0f TB".format(it.totalTb) } ?: "",
+                    color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp, modifier = Modifier.padding(bottom = 5.dp)
+                )
                 Spacer(Modifier.weight(1f))
-                Text("${volume?.percent ?: 60}% 已用", color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
+                Text(
+                    volume?.let { "${it.percent}% 已用" } ?: "",
+                    color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp)
+                )
             }
             Box(Modifier.fillMaxWidth().padding(top = 8.dp).height(5.dp).clip(RoundedCornerShape(4.dp)).background(Color.White.copy(alpha = 0.18f))) {
-                Box(Modifier.fillMaxWidth((volume?.percent ?: 60) / 100f).height(5.dp).clip(RoundedCornerShape(4.dp)).background(Color.White.copy(alpha = 0.92f)))
+                Box(
+                    Modifier.fillMaxWidth(((volume?.percent ?: 0) / 100f).coerceIn(0f, 1f))
+                        .height(5.dp).clip(RoundedCornerShape(4.dp)).background(Color.White.copy(alpha = 0.92f))
+                )
             }
-            Text("DSM 7.2   ·   12 ms   ·   ${volume?.type ?: "SHR"}   ·   ${stateCountLabel(volume)}", color = Color.White.copy(alpha = 0.52f), fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+            // 只保留能真实取到的信息：存储空间类型与共享数量。
+            // 版本号、延迟这些没有对应数据源，直接不显示，不要写死。
+            Text(
+                listOfNotNull(volume?.type).takeIf { it.isNotEmpty() }?.joinToString("   ·   ").orEmpty(),
+                color = Color.White.copy(alpha = 0.52f), fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp)
+            )
         }
     }
 }
 
-private fun stateCountLabel(volume: Volume?): String = if (volume?.id == "v2") "4 个共享文件夹" else "6 个共享文件夹"
 
 /**
  * 设备联网状态说明行：网络首页与群晖首页共用。

@@ -33,6 +33,7 @@ import com.yaoahos.myfilebox.android.data.nameMatchesFilter
 import com.yaoahos.myfilebox.android.data.itemMatchesFilter
 import com.yaoahos.myfilebox.android.data.filterVisible
 import com.yaoahos.myfilebox.android.data.hostLooksPrivate
+import com.yaoahos.myfilebox.android.data.isQuickConnectRelay
 import com.yaoahos.myfilebox.android.data.needsChannelRepair
 import com.yaoahos.myfilebox.android.data.LocalRepository
 import com.yaoahos.myfilebox.android.data.ExtractConflict
@@ -187,14 +188,28 @@ internal fun AppViewModel.shouldRecoverOnNetworkChange(): Boolean {
     }
 
 
-    /** 当前是否接在 WiFi / 以太网上。 */
+    /**
+     * 当前默认网络是否是 WiFi / 以太网，**并且真的可用**。
+     *
+     * 这个判据决定要不要跳过 QuickConnect 通道缓存（见 DsmRepository 里
+     * `fastEndpointCache` 的说明）：在局域网里缓存的外网 / 中转通道不如重新解析出的
+     * LAN 直连，值得多花几秒；但反过来——连着一个没有外网出口的 WiFi（公司内网、
+     * 连不上网的 AP）时，系统默认网络其实是蜂窝，跳过缓存只会白白多解析一遍，
+     * 搜索和打开文件都变慢。
+     *
+     * 所以除了"是 WiFi"，还要求这个网络 `VALIDATED`（系统实测能上网 +
+     * `NET_CAPABILITY_INTERNET`）。只看 transport 会把上面那种情况误判成局域网。
+     */
 internal fun AppViewModel.onLanTransport(): Boolean = runCatching {
         val cm = getApplication<Application>()
             .getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
             as? android.net.ConnectivityManager ?: return@runCatching false
         val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return@runCatching false
-        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+        val lanPipe = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
             caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+        lanPipe &&
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }.getOrDefault(false)
 
 
@@ -328,6 +343,12 @@ internal fun AppViewModel.notifyNetworkChanged() {
         // 先把这一笔记进 state：网络首页的「没网 / 飞行模式」说明是现查的，不推状态
         // 就永远不会重组，恢复联网后那句话会一直挂着。
         state = state.copy(netEpoch = state.netEpoch + 1)
+        // 通道是按上一个网络解析出来的，缓存留着会让新网络继续用旧通道。
+        // 典型：从移动数据回到家，缓存里是「中转」，不换的话整段下载都走中转。
+        dsm.clearQcCache()
+        // 新网络下给一次「中转 → 局域网直连」的升级机会；同一个网络只试一次，
+        // 试过仍不通就老实走中转，不会每次进目录都白等一遍解析。
+        relayUpgradePending = true
         val browser = state.browser
         if (browser == null || browser.ctx == FileContext.LOCAL) return
         cancelTimeoutHint()
@@ -362,9 +383,6 @@ internal fun AppViewModel.offlineNotice(): String? = offlineNetworkMessage()
      */
 internal fun AppViewModel.networkNotice(): String? = networkStatusNotice()
 
-
-    /** 当前是否完全没有网络（列表提示条、连接入口据此决定要不要提前拦下）。 */
-internal fun AppViewModel.deviceHasNoNetwork(): Boolean = NetStatus.current() == DeviceNet.OFFLINE
 
     /**
      * 用户操作时主动比对一次网络指纹，发现换网就地处理。
@@ -496,7 +514,13 @@ internal fun AppViewModel.autoReloadAfterSwitch(reason: String) {
      */
 internal fun AppViewModel.willRepairChannel(): Boolean {
         val endpoint = state.session?.endpoint ?: return false
-        val need = needsChannelRepair(endpoint, onLanTransport())
+        val need = needsChannelRepair(
+            endpoint = endpoint,
+            onLanTransport = onLanTransport(),
+            relay = isQuickConnectRelay(endpoint),
+            relayUpgradePending = relayUpgradePending,
+            relayUpgradeCoolingDown = relayUpgradeCoolingDown()
+        )
         if (need) {
             android.util.Log.w("MFB-NET", "channel repair needed: endpoint=$endpoint onLan=${onLanTransport()}")
         }
@@ -513,7 +537,25 @@ internal fun AppViewModel.willRepairChannel(): Boolean {
      */
 internal suspend fun AppViewModel.repairChannelIfNeeded(): Boolean {
         val endpoint = state.session?.endpoint ?: return true
-        if (!needsChannelRepair(endpoint, onLanTransport())) return true
+        val relay = isQuickConnectRelay(endpoint)
+        val coolingDown = relayUpgradeCoolingDown()
+        if (!needsChannelRepair(
+                endpoint = endpoint,
+                onLanTransport = onLanTransport(),
+                relay = relay,
+                relayUpgradePending = relayUpgradePending,
+                relayUpgradeCoolingDown = coolingDown
+            )
+        ) return true
+        // **不再「试一次就作废」。**
+        //
+        // 旧实现：中继升级只给一次机会，试过就把标记清掉。切网那一瞬新网络经常还没
+        // 就绪，第一次解析必然失败 → 标记被清 → 之后所有下载 / 阅读都留在中继，
+        // 直到下次切网。用户看到的正是「数据网登录，回家切 WiFi，下载还走数据网中继」。
+        //
+        // 现在只在**失败**后进冷却（见下面的 RELAY_UPGRADE_COOLDOWN_MS），
+        // 冷却结束后下一次请求继续尝试，直到真的拿到局域网地址。
+        if (relay) relayUpgradePending = false
         // 已经有一路在重连就等它完成，避免几路同时重登。
         // 但不能 join 自己：自愈任务成功后会回来重读目录，那时 recoveryJob 就是当前协程，
         // join 自己会永久挂起（用户看到的就是「刷新一直转圈」）。
@@ -525,8 +567,31 @@ internal suspend fun AppViewModel.repairChannelIfNeeded(): Boolean {
             runCatching { running.join() }
             return true
         }
-        return renewSynoSession(force = true)
+        val ok = renewSynoSession(force = true)
+        // 失败、或「解析成功了但拿到的还是中继节点」，都要进冷却：
+        // 否则每个文件、每次进目录都会重新解析一遍（几秒），比直接走中继更慢。
+        // 冷却到期后自动再试，所以不会像旧实现那样永久卡在中继。
+        if (relay && (!ok || isQuickConnectRelay(state.session?.endpoint.orEmpty()))) {
+            relayUpgradeCooldownUntil = System.currentTimeMillis() + RELAY_UPGRADE_COOLDOWN_MS
+            android.util.Log.w(
+                "MFB-NET",
+                "relay→LAN upgrade failed (ok=$ok), cooldown ${RELAY_UPGRADE_COOLDOWN_MS / 1000}s"
+            )
+        }
+        return ok
     }
+
+    /** 中继升级的重试冷却是否仍在生效。 */
+internal fun AppViewModel.relayUpgradeCoolingDown(): Boolean =
+        System.currentTimeMillis() < relayUpgradeCooldownUntil
+
+/**
+ * 中继升级失败后的冷却时长。
+ *
+ * 30 秒：足够让刚切过去的 WiFi 完成 DHCP / 路由就绪，也不会让用户长时间看着低速下载。
+ * 冷却只影响「升级尝试」这一个动作——期间请求照常走中继，不阻塞任何读写。
+ */
+internal const val RELAY_UPGRADE_COOLDOWN_MS = 30_000L
 
 
     /** 重新读取群晖某个目录（切网后刷新用）。 */
@@ -769,19 +834,19 @@ internal suspend fun AppViewModel.cacheSizeBytes(): Long = withContext(Dispatche
 
 internal fun AppViewModel.setDownloadConcurrency(value: Int) {
         val n = value.coerceIn(1, 6)
-        state = state.copy(
-            prefs = state.prefs.copy(downloadConcurrency = n),
-            message = "下载并发数已设为 $n"
-        )
+        // 不弹提示：选中的数值就在设置行里立刻显示，弹一条「已设为 N」是重复告知。
+        // 与其它开关 / 数值设置保持同一口径（用户反馈「为什么这个按钮有提示」）。
+        state = state.copy(prefs = state.prefs.copy(downloadConcurrency = n))
+        // 闸门立刻跟随：正在传的文件按老上限跑完，之后领名额的按新值排队，
+        // 用户不必等当前这批任务结束才看到效果。
+        transfersGate.setLimit(n)
         persist()
     }
 
 
 internal fun AppViewModel.setCacheKeepDays(days: Int) {
-        state = state.copy(
-            prefs = state.prefs.copy(cacheKeepDays = days.coerceAtLeast(0)),
-            message = if (days <= 0) "缓存不再自动清理" else "缓存保留 $days 天，过期自动清理"
-        )
+        // 同上：数值已在设置行里显示，不再弹提示。
+        state = state.copy(prefs = state.prefs.copy(cacheKeepDays = days.coerceAtLeast(0)))
         persist()
         pruneTransferCache()
     }

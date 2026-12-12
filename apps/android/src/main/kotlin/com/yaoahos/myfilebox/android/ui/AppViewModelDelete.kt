@@ -19,7 +19,7 @@ import com.yaoahos.myfilebox.android.TransferService
 import com.yaoahos.myfilebox.android.data.BackupCrypto
 import com.yaoahos.myfilebox.android.data.BackupCryptoException
 import com.yaoahos.myfilebox.android.data.BackupError
-import com.yaoahos.myfilebox.android.data.CloudConfigFile
+import com.yaoahos.myfilebox.android.data.SearchIndexCache
 import com.yaoahos.myfilebox.android.data.ConfigBackup
 import com.yaoahos.myfilebox.android.data.ConfigCloudSync
 import com.yaoahos.myfilebox.android.data.ConfigSyncScheduler
@@ -191,7 +191,17 @@ internal fun AppViewModel.netConnectionIdOf(path: String): String? {
         state.netFiles.forEach { (id, list) ->
             if (list.any { it.path == path }) return id
         }
-        return null
+        // 两处都没命中：按路径前缀匹配连接根目录。
+        // 索引现在是持久化的，可能还没从快照加载、或还没建完就来了删除请求；
+        // 那种情况下「路径在哪个连接的根下」是唯一可用的判据，
+        // 否则删除会退化成「不知道该删哪一端」，只给一句失败提示。
+        val byRoot = state.connections
+            .map { it.id to network.rootPath(it) }
+            .filter { (_, root) -> root.isNotBlank() && isUnderPath(path, root) }
+            // 根路径长的优先：`/` 与 `/Backup` 都能匹配时，后者更具体。
+            .maxByOrNull { it.second.length }
+            ?.first
+        return byRoot
     }
 
 
@@ -209,6 +219,9 @@ internal fun AppViewModel.confirmDeleteConnection() {
             netFiles = state.netFiles - id,
             message = "已删除连接「${conn.name}」"
         )
+        // 删掉连接后它的搜索索引也要消失：索引已落盘，不清的话下次搜索
+        // 会从快照里把已经不存在的连接的目录读回来，点开还会失败。
+        state = state.copy(searchIndexNet = state.searchIndexNet - id)
         persist()
     }
 
@@ -419,7 +432,7 @@ internal suspend fun AppViewModel.reloadBrowserItems() {
         val items = withContext(Dispatchers.IO) {
             runCatching {
                 when (browser.ctx) {
-                    FileContext.LOCAL -> local.list(browser.location.ifBlank { state.localRoot })
+                    FileContext.LOCAL -> local.list(browser.location.ifBlank { state.localRoot }, state.prefs.showHiddenFiles)
                     FileContext.SYNO -> state.session?.let { dsm.list(it, browser.location) }.orEmpty()
                     FileContext.NET -> {
                         val connection = state.connections.firstOrNull { it.id == browser.netId }
@@ -489,7 +502,14 @@ internal fun AppViewModel.applyLocalDelta(
             localFiles = files,
             localFolders = folders,
             categoryCounts = counts,
-            browser = browser?.copy(items = browserItems ?: browser.items)
+            browser = browser?.copy(items = browserItems ?: browser.items),
+            // 本地文件增删后，搜索结果不能再留着旧条目：`localSearchResults` 是
+            // 一次遍历的快照，删除 / 新建 / 还原后不会自动更新，用户会看到
+            // 「刚删掉的文件还在搜索结果里」。这里按同一批增删就地修一遍，
+            // 省掉一次全盘重扫（重扫要几百毫秒到几秒，而且会把滚动位置顶掉）。
+            localSearchResults = state.localSearchResults
+                .filterNot { it.path.trimEnd('/') in removedPaths }
+                .plus(addedFiles)
         )
         // 后台校准全量数据（不阻塞 UI）。
         refreshLocal()

@@ -38,6 +38,16 @@ object RecentPolicy {
         "/dcim/.thumbnails/"
     )
 
+    /**
+     * 纯隐藏目录：`.thumbnails` 这类既是「隐藏」又是「缓存」的段，要单独区分。
+     *
+     * 「显示隐藏文件」应当让 `.screenshot`、`.trash` 这类目录里的内容可见，
+     * 但 `.thumbnails` 是系统生成的缩略图缓存——即使打开隐藏开关，把它们放进
+     * 「最近」也只会挤掉用户真正在用的文件。因此缓存段优先于隐藏开关：
+     * [CACHE_SEGMENTS] 命中时始终按「隐藏应用缓存」那个开关走，与 showHidden 无关。
+     */
+    private val CACHE_ONLY_HIDDEN = setOf(".thumbnails")
+
     /** 打开过程中产生的锁/缓冲：关掉文档就消失，永远不该出现在「最近」。 */
     fun isNoiseName(name: String): Boolean {
         if (name.isEmpty()) return false
@@ -67,6 +77,23 @@ object RecentPolicy {
         if (path.isEmpty()) return false
         val lower = path.lowercase(Locale.ROOT)
         return CACHE_SEGMENTS.any { lower.contains(it) }
+    }
+
+    /**
+     * 路径里是否有 `.` 开头的目录段（`/.thumbnails/`、`/.trash/`）。
+     *
+     * 与 [LocalRepository.hasHiddenSegment] 同一口径，但这里不依赖 Android 运行时，
+     * 便于在 JVM 单测里验证。只判目录段：最后一段是文件名，`.gitignore` 这种
+     * 文件名不该让整条路径被当成隐藏。
+     */
+    fun hasHiddenDirSegment(path: String): Boolean {
+        if (path.isEmpty()) return false
+        val segments = path.replace('\\', '/').split('/')
+        for (i in 0 until segments.size - 1) {
+            val seg = segments[i]
+            if (seg.length > 1 && seg.startsWith(".")) return true
+        }
+        return false
     }
 
     /**
@@ -114,7 +141,8 @@ object RecentPolicy {
         files: List<FileEntry>,
         now: Long,
         hideBackups: Boolean = true,
-        hideCache: Boolean = true
+        hideCache: Boolean = true,
+        showHidden: Boolean = false
     ): List<FileEntry> {
         val since = now - WINDOW_MS
         val kept = files.asSequence()
@@ -122,6 +150,10 @@ object RecentPolicy {
             .filter { it.modified > 0L && it.modified >= since }
             .filter { it.sizeBytes > 0L }
             .filter { !isNoiseName(it.name) }
+            // 隐藏目录里的文件（缩略图、截图缓存、回收站内容）不是「用户最近在用的文件」。
+            // 这一层是兜底：MediaStore 那条快路径自己也会过滤，但遍历结果、搜索索引
+            // 也可能被喂进「最近」，统一在这里收口最稳。
+            .filter { showHidden || !hasHiddenDirSegment(it.path) }
             .filter { !(hideCache && isCachePath(it.path)) }
             .filter { !(hideBackups && isBackupPath(it.path)) }
             .toList()
@@ -137,13 +169,13 @@ object RecentPolicy {
      * 同一路径取更大的 mtime（索引里的是入库快照，可能比真实 mtime 旧），
      * 然后按时间倒序、按 path 去重。
      */
-    fun merge(fast: List<FileEntry>, slow: List<FileEntry>, now: Long, hideBackups: Boolean, hideCache: Boolean): List<FileEntry> {
+    fun merge(fast: List<FileEntry>, slow: List<FileEntry>, now: Long, hideBackups: Boolean, hideCache: Boolean, showHidden: Boolean = false): List<FileEntry> {
         if (fast.isEmpty() && slow.isEmpty()) return emptyList()
         val byPath = LinkedHashMap<String, FileEntry>(fast.size + slow.size)
         for (entry in fast + slow) {
             val existing = byPath[entry.path]
             byPath[entry.path] = if (existing == null || entry.modified > existing.modified) entry else existing
         }
-        return filter(byPath.values.toList(), now, hideBackups, hideCache)
+        return filter(byPath.values.toList(), now, hideBackups, hideCache, showHidden)
     }
 }
