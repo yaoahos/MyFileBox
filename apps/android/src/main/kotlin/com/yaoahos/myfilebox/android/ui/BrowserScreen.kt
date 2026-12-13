@@ -120,6 +120,7 @@ import com.yaoahos.myfilebox.android.data.filterSummary
 import com.yaoahos.myfilebox.android.data.itemMatchesFilter
 import com.yaoahos.myfilebox.core.FileEntry
 import com.yaoahos.myfilebox.core.MODULE_LABEL_LOCAL
+import com.yaoahos.myfilebox.core.breadcrumbModuleLabel
 import com.yaoahos.myfilebox.core.MODULE_LABEL_NET
 import com.yaoahos.myfilebox.core.MODULE_LABEL_SYNO
 import java.io.File
@@ -170,6 +171,11 @@ internal fun breadcrumbIndices(trail: List<BrowserState>): List<Int> {
 @Composable
 fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
     val browser = state.browser ?: return
+    // 当前目录是不是「从搜索结果的一条结果点进来的」。
+    // searchDrillPath 由 openSearchResult / openSearchResultFolder 打在搜索态上，
+    // 只在钻取期间非空；用户从目录一层层返回、退回搜索页时它会被清空。
+    // 面包屑据此把首段换成「本地搜索 / 群晖搜索」（见下面 moduleLabel）。
+    val drilledFromSearch = state.search?.searchDrillPath?.isNotBlank() == true
     // 跨端剪贴板提示默认只出现一次，用户可主动关掉；换一次剪贴板才重新出现。
     var clipboardHintDismissed by remember(state.clipboard) { mutableStateOf(false) }
     var showMore by remember { mutableStateOf(false) }
@@ -299,11 +305,15 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                     // 这一行本来就是固定 20dp 的 Box，两种状态都占同样的高度，
                     // 所以显示内容不需要任何位移代价。
                     run {
-                        val moduleLabel = when (browser.ctx) {
+                        val ctxLabel = when (browser.ctx) {
                             FileContext.LOCAL -> MODULE_LABEL_LOCAL
                             FileContext.SYNO -> MODULE_LABEL_SYNO
                             FileContext.NET -> MODULE_LABEL_NET
                         }
+                        // 从搜索结果钻进来的目录：首段换成「本地搜索 / 群晖搜索」，
+                        // 让用户一眼看出这里不是从模块根目录一路走下来的。
+                        // 判定用 searchDrillPath（非空 = 正处在搜索结果打开的目录里）。
+                        val moduleLabel = breadcrumbModuleLabel(ctxLabel, drilledFromSearch)
                         // 第一层固定是模块名（本地文件 / 群晖文件 / 网络文件），第二层起就是
                         // 用户真正走过的页面：本地是首页里的文件夹，网络是连接名，群晖是共享文件夹。
                         //
@@ -1119,7 +1129,7 @@ private fun FileGridCard(
                 .pressScale(interaction)
                 .combinedClickable(
                     interactionSource = interaction,
-                    indication = LocalIndication.current,
+                    indication = null,
                     onClick = onClick,
                     onLongClick = onLongClick
                 )

@@ -1,5 +1,10 @@
 package com.yaoahos.myfilebox.android.ui
 
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.draw.drawBehind
+import com.yaoahos.myfilebox.core.ReorderMath
 import com.yaoahos.myfilebox.core.displayLeaf
 
 import com.yaoahos.myfilebox.android.BuildConfig
@@ -8,6 +13,13 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
@@ -103,6 +115,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.zIndex
@@ -241,11 +254,11 @@ fun SettingsScreen(
                     onMove = { from, to -> vm.moveCategory(order[from], to - from) }
                 )
                 Text(
-                    "长按拖动调整顺序，即时生效；上方网格即首页实际显示效果。",
+                    "长按拖动调整顺序，即时生效",
                     fontSize = 12.sp,
                     color = MutedText,
                     lineHeight = 16.sp,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp)
                 )
             }
         }
@@ -579,7 +592,7 @@ private fun ModuleSettings(state: MyFileBoxState, vm: AppViewModel) {
         ReorderGroup(count = keys.size, keyOf = { keys[it] }) { index ->
             val moduleKey = keys[index]
             val (name, subtitle) = labels[moduleKey] ?: (moduleKey to "")
-            ReorderableRow({ vm.moveModule(moduleKey, it) }) { handleModifier ->
+            ReorderableRow({ vm.moveModule(moduleKey, it) }, onClick = { vm.toggleModule(moduleKey) }) { handleModifier ->
                 ReorderHandle(handleModifier)
                 Icon(
                     if (group == "syno") Icons.Outlined.Cloud else Icons.Outlined.Folder,
@@ -626,12 +639,45 @@ private fun ReorderHandle(modifier: Modifier = Modifier) {
  * 拖拽过程中只改这里，不碰 ViewModel；松手时把净跨行数一次性提交。
  */
 private class ReorderDragState(
-    private val rowHeightPx: Float,
-    private val count: Int
+    /**
+     * 兜底行高：只在还没测到任何一行真实高度时用（例如刚进入页面、尚未布局）。
+     * **不再当作唯一真值** —— 各组行高并不相同（底栏行有 34dp 图标 + 开关，
+     * 文件分类行只有 19dp 图标，主题入口行又是另一套），用一个写死的值必然错位。
+     */
+    private val fallbackRowHeightPx: Float,
+    count: Int
 ) {
     var activeIndex by mutableIntStateOf(-1)
     var dragOffsetPx by mutableFloatStateOf(0f)
     var netSteps by mutableIntStateOf(0)
+
+    /**
+     * 每一行的**实测高度**（由 [ReorderableRow] 在布局后上报）。
+     *
+     * 为什么必须实测：拖动限位、跨行步数、让位位移三处都依赖行高，
+     * 早先统一用「54dp」这个写死的值。实际行高随内容变化（有没有副标题、
+     * 图标 34 还是 19、有没有开关），于是：
+     * - 跨行步数按 54dp 算 → 手指刚过一半就跳一行，或要拖很远才跳，
+     *   松手落位与视觉位置对不上；
+     * - 让位位移固定 -54dp → 被让位的行不会停在原位，视觉上「错开一格」。
+     */
+    private val measuredHeights = mutableMapOf<Int, Float>()
+
+    /** 行数。随 [ReorderGroup] 的调用方传进来，行数变化时由 remember 重建整个 state。 */
+    private var totalCount: Int = count
+
+    fun setCount(value: Int) { if (value != totalCount) totalCount = value }
+
+    /** 某一行布局完成后上报它的高度。 */
+    fun reportRowHeight(index: Int, heightPx: Float) {
+        if (heightPx > 0f && measuredHeights[index] != heightPx) {
+            measuredHeights[index] = heightPx
+        }
+    }
+
+    /** 有效行高：优先用被拖那一行的实测值，没有就退回兜底值。 */
+    private fun rowHeightOf(index: Int): Float =
+        measuredHeights[index]?.takeIf { it > 0f } ?: fallbackRowHeightPx
 
     fun start(index: Int) {
         activeIndex = index
@@ -639,27 +685,30 @@ private class ReorderDragState(
         netSteps = 0
     }
 
+    /** 被拖那一行的实际高度（拖动全程不变，缓存一次即可）。 */
+    private fun activeHeight(): Float = rowHeightOf(activeIndex)
+
     fun dragBy(dy: Float) {
         val from = activeIndex
-        if (from < 0 || rowHeightPx <= 0f) return
-        val min = -from * rowHeightPx
-        val max = (count - 1 - from) * rowHeightPx
-        val next = (dragOffsetPx + dy).coerceIn(min, max)
+        if (from < 0) return
+        val rowH = activeHeight()
+        if (rowH <= 0f) return
+        // 算式全部走 core/ReorderMath（有单测），这里只负责把结果写进状态。
+        val next = ReorderMath.clampOffset(dragOffsetPx + dy, from, totalCount, rowH)
         dragOffsetPx = next
-        netSteps = (next / rowHeightPx).roundToInt()
+        netSteps = ReorderMath.netSteps(next, rowH)
     }
 
-    /** 让位目标：被拖行跨过的行整体向反方向平移一行的高度。 */
-    fun shiftTargetFor(index: Int): Float {
-        val from = activeIndex
-        if (from < 0 || rowHeightPx <= 0f) return 0f
-        val target = from + netSteps
-        return when {
-            netSteps > 0 && index in (from + 1)..target -> -rowHeightPx
-            netSteps < 0 && index in target until from -> rowHeightPx
-            else -> 0f
-        }
-    }
+    /**
+     * 让位目标：被拖行跨过的行整体向反方向平移。
+     *
+     * **位移量用「被让位那行自己的高度」**，不是被拖行的高度、更不是写死的常量。
+     * 相邻行高度不同时（比如底栏行带开关更矮、主题入口行更高），
+     * 用同一位移会让被让位行与目标格的真实位置差一截，松手瞬间看得到跳动。
+     * 用各自高度平移，正好让出「被拖行占位所需的空间」。
+     */
+    fun shiftTargetFor(index: Int): Float =
+        ReorderMath.shiftFor(activeIndex, netSteps, index, rowHeightOf(index))
 
     /** 结束拖拽并返回净跨行数，供被拖行一次性提交顺序。 */
     fun finish(): Int {
@@ -682,7 +731,10 @@ private fun ReorderGroup(
     content: @Composable (index: Int) -> Unit
 ) {
     val density = LocalDensity.current
-    val state = remember { ReorderDragState(with(density) { 54.dp.toPx() }, count) }
+    // **count 作为 remember 的 key**：行数变化（底栏项增减、分类项增减）时
+    // 必须重建状态，否则 totalCount 停在旧值，拖动限位与跨行步数都会算错。
+    // 兜底行高 54dp 只在「还没测到任何一行」的极短窗口里用到。
+    val state = remember(count) { ReorderDragState(with(density) { 54.dp.toPx() }, count) }
     Column(Modifier.fillMaxWidth()) {
         for (index in 0 until count) {
             key(keyOf(index)) {
@@ -700,6 +752,15 @@ private fun ReorderGroup(
 @Composable
 private fun ReorderableRow(
     onMove: (Int) -> Unit,
+    /**
+     * 整行点击。给了它，除了拖动把手之外的整行区域都可以点——设置页里
+     * 带开关的行必须「点行就能切换」，否则同一个页面里有的行整行可点、
+     * 有的只能戳那个小开关，手感不统一（用户明确要求过）。
+     *
+     * 注意把手区域**不会**被它吃掉：把手自己挂了 pointerInput，
+     * 长按拖动优先，点击落不到行上。
+     */
+    onClick: (() -> Unit)? = null,
     content: @Composable androidx.compose.foundation.layout.RowScope.(Modifier) -> Unit
 ) {
     val density = LocalDensity.current
@@ -723,24 +784,65 @@ private fun ReorderableRow(
     // 这里**不做触觉反馈**：项目口径是「全软件不震动」（参照 MyPurePlayer），
     // 拖动开始由把手变宽 + 行抬起阴影表达，视觉已经足够明确。
     val handleModifier = Modifier.pointerInput(shared, index) {
-        detectDragGesturesAfterLongPress(
-            onDragStart = {
-                shared?.start(index)
-            },
-            onDragEnd = {
+        // **先等长按，超时之前不消费任何事件。**
+        //
+        // 为什么不用 detectDragGesturesAfterLongPress：它从 down 事件起就占住手势，
+        // 在等待长按的那几百毫秒里把事件都消费掉，父级的 clickable 永远收不到 →
+        // 真机上「点行没反应、只能点开关」。改成 awaitEachGesture 自己等：
+        // 长按超时之后才开始消费并进入拖拽；超时之前一个事件都不吃，点击照常上报。
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            // **用官方的 awaitLongPressOrCancellation 等长按。**
+            //
+            // 它有明确的语义：等到长按成立返回那个 change，抬手/移动超阈值则返回 null。
+            // 关键是整个等待期间**不消费事件**，所以父级的整行点击照常能收到 up。
+            // 这正是 detectDragGesturesAfterLongPress 做不到的——那个从 down 起就占住手势，
+            // 导致真机上行内文字区点不动、只能戳开关。
+            val longPress = awaitLongPressOrCancellation(down.id)
+            if (longPress == null) return@awaitEachGesture
+            shared?.start(index)
+            longPress.consume()
+            try {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (change.changedToUpIgnoreConsumed()) break
+                    val dy = change.positionChange().y
+                    change.consume()
+                    if (dy != 0f) shared?.dragBy(dy)
+                }
+            } finally {
+                // 无论正常抬手、取消、还是异常，都把拖拽状态收干净：
+                // 只提交一次换位，且 activeIndex 一定归零，避免下一次触摸还带着残留偏移。
                 val steps = shared?.finish() ?: 0
                 if (steps != 0) currentOnMove.value(steps)
-            },
-            onDragCancel = { shared?.finish() },
-            onDrag = { change, dragAmount ->
-                change.consume()
-                shared?.dragBy(dragAmount.y)
             }
-        )
+        }
+    }
+    val rowInteraction = remember { MutableInteractionSource() }
+    // 可点就有按压反馈；**被拖起时也算**——否则拖动中的行只有阴影、没有淡片，
+    // 与「按住」的视觉割裂。
+    val enabledForPress = onClick != null || isActive
+    // 布局完成后把自己的真实高度报给共享状态：拖动的限位、跨行步数、让位位移
+    // 全部依赖它（见 ReorderDragState 的注释）。
+    val reportHeight = Modifier.onGloballyPositioned { coords ->
+        shared?.reportRowHeight(index, coords.size.height.toFloat())
     }
     Box(
         Modifier
+            .then(reportHeight)
             .fillMaxWidth()
+            // 整行点击**挂在最外层的 Box 上，紧跟 fillMaxWidth**：
+            // 这里是整行命中区最大的位置，不受行内 padding 与子项（尤其 Switch）影响。
+            // 早先挂在内部 Row 上，真机实测点文字区没有反应。
+            .then(
+                if (onClick != null) {
+                    Modifier.hapticClickable(
+                        interactionSource = rowInteraction,
+                        onClick = onClick
+                    )
+                } else Modifier
+            )
             .zIndex(if (isActive) 4f else 0f)
             .graphicsLayer {
                 // 松手后立即归零：让位动画只在拖拽过程中生效。
@@ -752,14 +854,62 @@ private fun ReorderableRow(
                     else -> 0f
                 }
                 shadowElevation = if (isActive) shadowPx else 0f
+                // **阴影必须按圆角形状投射。**
+                //
+                // graphicsLayer 默认 shape = RectangleShape：不给它指定形状时，
+                // 投影会是一条矩形轮廓，压在这行的 19dp 圆角底色上就是
+                // 「阴影比内容多出四个直角」。用户反馈的「阴影范围比实际形状小 / 形状不对」
+                // 有一部分就是它。指定成同一份圆角，阴影才会贴着行本身。
+                shape = SETTINGS_CARD_SHAPE
+                clip = false
             }
+            // 拖拽抬起时的底色。圆角跟卡片一致（19dp）：这一行被提起后脱离卡片，
+            // 需要自己就是圆角才像「一张被拿起来的卡」。
             .background(
                 if (isActive) MaterialTheme.colorScheme.surface else Color.Transparent,
-                RoundedCornerShape(14.dp)
+                SETTINGS_CARD_SHAPE
+            )
+            // 按压淡片：挂在 Box 上，覆盖整行视觉（与点击区同一节点范围）。
+            // 只在有 onClick 时显示——不可点的行不该有「按下去」的反馈。
+            //
+            // **半径必须用卡片值（19dp），不是默认的 14dp。**
+            // 卡片内部已经不再留纵向内边距，行节点与卡片内区一样大；
+            // 淡片再按 14dp 画，四角就比卡片的 19dp 更"方"，
+            // 视觉上会从圆角外侧透出一圈更方的边——用户看到的就是
+            // 「文件分类的淡片与其它淡片不一样」。
+            // 高亮由卡片绘制（见 SettingsSection）：行自己的绘制范围永远等于自己，
+            // 贴不到卡片两侧，也决定不了最外层圆角。pressFeedback 内部完成测量与提交。
+            .pressFeedback(
+                rowInteraction,
+                enabled = enabledForPress,
+                // 被拖起的那一行在整个拖动过程中保持高亮（见 forceLit 的注释）。
+                forceLit = isActive,
+                // **被拖起时亮片必须由本行自己画，不能交给外层卡片。**
+                //
+                // 卡片层的高亮位置来自行的 `onGloballyPositioned`（布局坐标，
+                // 相对卡片上沿）。而被拖起的行是靠 `graphicsLayer.translationY`
+                // 移动的——那是绘制层位移，**不改变布局坐标**。于是卡片按旧坐标
+                // 画亮片：行已经跟手滑走了，亮片却留在下层原位不动，
+                // 正是用户说的「拖拽时的亮片到下层固定了」。
+                // 拖起时改由本行绘制，亮片在 graphicsLayer 内部，自然跟着 translationY 走。
+                useCardHighlight = !isActive,
+                radius = SETTINGS_CARD_RADIUS,
+                // **可拖拽行全程不缩放，淡片宽度恒定。**
+                //
+                // 缩放来自 graphicsLayer.scaleX/scaleY，会把这一节点上的淡片一起缩小。
+                // 拖拽时序是「按下 →（等长按 ~400ms）→ 拖拽成立」：长按成立前 forceLit
+                // 仍为 false、scaled=true，行先缩到 0.985（亮片左右收缩）；长按成立后
+                // forceLit=true、scaled=false，又弹回 1f。录屏里看到的「亮片先收缩再
+                // 恢复」就是这两个状态之间的来回。这类行已经靠 translationY + 阴影
+                // 表达「拿起来了」，不需要缩放；把 pressedScale 固定为 1f，从按下的
+                // 第一帧起就不缩，整个拖拽过程亮片宽度不变。
+                pressedScale = 1f
             )
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             content(handleModifier)
@@ -784,14 +934,19 @@ private fun TabSettingRow(tab: TabKey, state: MyFileBoxState, onToggle: () -> Un
         TabKey.SYNO -> Icons.Outlined.Cloud
         TabKey.NET -> Icons.Outlined.Wifi
     }
-    ReorderableRow(onMove) { handleModifier ->
+    ReorderableRow(onMove, onClick = onToggle) { handleModifier ->
         // 把手放行首：与右侧开关拉开距离，长按拖拽时不会顺手把开关拨掉。
+        // **整行可点**（onClick = onToggle）：点行上任何位置都能切换显示状态，
+        // 不必精确戳那个小开关——设置页里带开关的行统一按这个口径。
         ReorderHandle(handleModifier)
         Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
         Column(Modifier.weight(1f).padding(start = 10.dp)) {
             Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             Text(if (visible) "显示在底栏" else "已隐藏", fontSize = 12.sp, color = MutedText)
         }
+        // 开关自身仍可点，但不再吃掉整行的点击：
+        // Switch 会消费掉落在它身上的点击，这是系统控件的既定行为，
+        // 两处都指向同一个 onToggle，所以点哪儿结果一致。
         Switch(checked = visible, onCheckedChange = { onToggle() }, modifier = Modifier.padding(start = 2.dp))
     }
 }
@@ -805,8 +960,14 @@ private fun TabSettingRow(tab: TabKey, state: MyFileBoxState, onToggle: () -> Un
 private fun CategoryOrderGrid(order: List<String>, onMove: (from: Int, to: Int) -> Unit) {
     val density = LocalDensity.current
     val columns = 4
-    val gap = 8.dp
-    val cellHeight = 72.dp
+    // 行距收紧：格内上下留白与首页共用 CategoryTilePaddingY（5dp），
+    // 格子间只留 4dp，于是两行文字与图标之间的视觉空隙 = 5+4+5 = 14dp。
+    // 之前 82dp 格高 + 8dp 内边距 + 8dp 格间距，实际空隙有 30dp 以上（截图红框），
+    // 且 Center 还会把 82dp 的余量再均分到上下，越撑越松。
+    val gap = 4.dp
+    // 内容 = 44 图标 + 5 间距 + 15 名称行 = 64dp；加上下各 5dp 留白恰好 74dp，
+    // 不靠居中分配余量，上下严格对称。
+    val cellHeight = 74.dp
 
     var from by remember { mutableIntStateOf(-1) }
     var to by remember { mutableIntStateOf(-1) }
@@ -822,7 +983,7 @@ private fun CategoryOrderGrid(order: List<String>, onMove: (from: Int, to: Int) 
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
         val cellWidth = (maxWidth - gap * (columns - 1)) / columns
         val rows = (order.size + columns - 1) / columns
         val stepX = with(density) { (cellWidth + gap).toPx() }
@@ -918,6 +1079,13 @@ private fun CategoryGridTile(
     val visual = categories.firstOrNull { it.name == name }
     val icon = visual?.icon ?: Icons.Outlined.Folder
     val tint = visual?.tint ?: MaterialTheme.colorScheme.primary
+    // **上下留白只由一个显式 padding 提供，必然相等。**
+    //
+    // 之前是「固定 82dp 高 + Column 居中」：留白 = (格子高 − 内容高)/2，
+    // 而内容高受字体行高与抗锯齿影响并不稳定，居中算出来的两侧就不严格相等
+    //（用户连续两轮反馈「底部更大」）。
+    // 现在格子高度仍固定（保证网格对齐），但内容改为**铺满可用高度**，
+    // 上下各给 8dp 显式内边距 —— 上下留白不再依赖任何测量差值。
     Box(
         modifier
             .size(width, height)
@@ -928,25 +1096,58 @@ private fun CategoryGridTile(
             }
             .then(
                 if (dragging) {
-                    Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                    // **拖动高亮与按压高亮必须是同一个颜色。**
+                    //
+                    // 早先这里用 surfaceVariant 55%，而手指按住时用的是 pressFill()
+                    // （亮色主色 20% / 深色白 12%）——同一块磁贴"按着"和"拖着"是两种色，
+                    // 用户反馈的「分类图标拖动时亮片颜色不对」就是它。
+                    // 现在两者统一走 pressFill()。
+                    //
+                    // 不用 clip + background：clip 会为这个格子建一个边界为方的离屏图层，
+                    // 浅色主题下圆角外侧会透出直角边（正是 GlassPress 注释里记过的坑）。
+                    // 改成按圆角路径直接填色。
+                    val dragFill = pressFill()
+                    val dragShape = RoundedCornerShape(16.dp)
+                    Modifier.drawBehind {
+                        val outline = dragShape.createOutline(size, layoutDirection, this)
+                        drawPath(
+                            Path().apply { addOutline(outline) },
+                            dragFill
+                        )
+                    }
                 } else Modifier
             ),
         contentAlignment = Alignment.Center
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        // 内容与首页磁贴完全同构，上下留白共用 CategoryTilePaddingY：
+        // 64dp 内容 + 5+5dp padding = 74dp，正好等于 cellHeight，不残留任何余量，
+        // 因此上下空隙严格相等，也不会出现「底部更松」。
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(vertical = CategoryTilePaddingY)
+        ) {
             Box(
-                Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)).background(tint),
+                Modifier
+                    .size(CategoryIconSize)
+                    .clip(RoundedCornerShape(CategoryIconRadius))
+                    .background(tint),
                 contentAlignment = Alignment.Center
-            ) { Icon(icon, null, tint = Color.White, modifier = Modifier.size(20.dp)) }
+            ) {
+                Icon(icon, null, tint = Color.White, modifier = Modifier.size(CategoryIconGlyphSize))
+            }
+            // 与首页磁贴共用同一样式：压掉行高 + 关掉字体自带的上下留白。
+            // 否则即使上下 padding 相等，字形下方的那段 font padding 仍会让底部更厚。
             Text(
                 name,
-                fontSize = 12.sp,
+                style = CategoryTextStyle,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 6.dp)
+                // 与首页磁贴同一个口径（CategoryIconTextGap = 5dp），两页行距一致。
+                modifier = Modifier.padding(top = CategoryIconTextGap)
             )
         }
     }
@@ -961,8 +1162,34 @@ private fun DefaultTabRow(current: TabKey, onSelect: (TabKey) -> Unit) {
         ) {
             listOf(TabKey.LOCAL to "本地", TabKey.SYNO to "群晖", TabKey.NET to "网络").forEach { (tab, label) ->
                 val active = current == tab
+                val segInteraction = remember { MutableInteractionSource() }
                 Box(
-                    Modifier.weight(1f).clip(RoundedCornerShape(9.dp)).background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent).clickable { onSelect(tab) }.padding(vertical = 7.dp),
+                    Modifier
+                        .weight(1f)
+                        // **分段控件的按压反馈与设置页其余行同一套。**
+                        //
+                        // 早先这里用裸 `clickable`：M3 默认 ripple 是按矩形铺满的，
+                        // 落在这个 9dp 圆角的小格上就是一块直角亮斑，
+                        // 与同一页里按圆角自绘的行高亮明显不是一套（用户反馈「样式不一致」）。
+                        // 现在走 pressFeedback：主色 20% / 深色白 12%，按本格自己的圆角铺。
+                        // 选中态的白色底必须在淡片**之下**：它是「当前选中」的常驻标记，
+                        // 不应该压住按下去的反馈。
+                        .background(
+                            if (active) MaterialTheme.colorScheme.surface else Color.Transparent,
+                            RoundedCornerShape(9.dp)
+                        )
+                        // **这一格自己画**：只有它这么大，
+                        // 交给卡片就会变成整行宽的一条把旁边两个选项盖住。
+                        .pressFeedback(
+                            segInteraction,
+                            radius = 9.dp,
+                            useCardHighlight = false
+                        )
+                        .hapticClickable(
+                            interactionSource = segInteraction,
+                            onClick = { onSelect(tab) }
+                        )
+                        .padding(vertical = 7.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(label, fontSize = 12.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal, color = if (active) MaterialTheme.colorScheme.primary else MutedText)
@@ -974,8 +1201,22 @@ private fun DefaultTabRow(current: TabKey, onSelect: (TabKey) -> Unit) {
 
 @Composable
 private fun SettingRow(icon: ImageVector, title: String, subtitle: String, onClick: (() -> Unit)? = null, trailing: @Composable (() -> Unit)? = null) {
+    val interaction = remember { MutableInteractionSource() }
     Row(
-        Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 14.dp, vertical = 10.dp),
+        Modifier
+            .fillMaxWidth()
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        // 高亮由卡片统一绘制（同 ReorderableRow）。
+                        .pressFeedback(interaction)
+                        .hapticClickable(
+                            interactionSource = interaction,
+                                        onClick = onClick
+                        )
+                } else Modifier
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -1067,10 +1308,14 @@ fun AboutScreen(vm: AppViewModel) {
         item { AboutSection("声明", "MyFileBox 为独立开发的第三方客户端，与相关品牌厂商均无关联。") }
         item {
             SettingsSection("更新") {
+                // **整行可点**：开关行给了 onClick，点行任意位置都能切换。
+                // 早先只绑在 trailing 的 Switch 上，用户只能精确戳那个小开关，
+                // 与设置页其它开关行的手感不一致（用户反馈「点击范围不一致」）。
                 SettingRow(
                     Icons.Outlined.SystemUpdate,
                     "启动时检查更新",
                     "每次冷启动自动检查一次",
+                    onClick = { vm.setUpdateCheckStartup(!vm.updateCheckOnStartup()) },
                     trailing = {
                         Switch(
                             checked = vm.updateCheckOnStartup(),

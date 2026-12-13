@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -645,7 +644,9 @@ private fun MiniFileCard(file: FileEntry, onClick: () -> Unit) {
             .background(MaterialTheme.colorScheme.surface)
             // 首页最近网格的小卡片同样要给按压反馈：只有缩放的话 80dp 上读不出来，
             // 必须叠一层淡片（与文件夹页的网格磁贴同一套）。
-            .pressFeedback(interaction)
+            // 圆角与卡片自己的 13dp 一致：淡片默认 14dp 会略大一圈，
+            // 靠外层 clip 裁掉虽然看不出，但那是两个形状在打架。
+            .pressFeedback(interaction, radius = 13.dp)
             .hapticClickable(interactionSource = interaction, onClick = onClick)
             .padding(6.dp)
     ) {
@@ -818,12 +819,24 @@ private fun CategoryCard(state: MyFileBoxState, vm: AppViewModel) {
             }
         }
         if (categories.size > 4) {
-            TextButton(
-                onClick = vm::toggleCategoryExpanded,
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            ) {
-                Text(if (expanded) "收起分类" else "展开全部分类", fontSize = 12.sp)
-            }
+            // **不能用 M3 TextButton。** 它内部有 `sizeIn(minHeight = 40.dp)` 与
+            // `minimumInteractiveComponentSize() = 48dp`，写在 modifier 参数里的
+            // `heightIn(min = 0.dp)` 会被它自己的 sizeIn 覆盖（modifier 先于内部约束应用），
+            // 于是一个 12sp 的「展开分类」仍被撑成 40~48dp 高，卡片底部一大片空白
+            // —— 用户反馈的「展开分类上下空隙太大」正是这个，改 contentPadding 无效。
+            // 改为自绘的紧凑按钮：高度只由文字行高 + 3dp padding 决定，按压反馈仍走同一套。
+            val expandInteraction = remember { MutableInteractionSource() }
+            Text(
+                if (expanded) "收起分类" else "展开分类",
+                style = CategoryTextStyle,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .clip(RoundedCornerShape(9.dp))
+                    .pressFeedback(expandInteraction, radius = 9.dp)
+                    .hapticClickable(expandInteraction, onClick = vm::toggleCategoryExpanded)
+                    .padding(horizontal = 9.dp, vertical = 3.dp)
+            )
         }
     }
 }

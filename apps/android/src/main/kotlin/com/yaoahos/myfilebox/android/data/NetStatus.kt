@@ -143,7 +143,7 @@ object NetStatus {
  * 主机（裸 IP / 域名，可能带 scheme 与端口）是否内网地址。
  *
  * 与 [hostLooksPrivate] 的区别：那边的入参是完整 endpoint，这里收的是用户填在
- * 「服务器地址」里的原文（`192.168.1.10`、`http://nas.local:5000`），
+ * 「服务器地址」里的原文（`192.168.1.x`、`http://nas.local:5000`），
  * 没有 scheme 的裸 IP 交给 URI 解析会得不到 host，所以统一补一个 scheme 再判。
  */
 internal fun hostIsPrivate(host: String?): Boolean {

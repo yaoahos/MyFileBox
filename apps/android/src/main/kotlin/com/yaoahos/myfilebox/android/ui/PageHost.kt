@@ -268,6 +268,25 @@ private fun PageContent(
 }
 
 /**
+ * 同一次系统返回只允许响应一次。
+ *
+ * PageHost 同时挂了 BackHandler（系统键 / 手势）和左边缘兜底手势；MIUI/HyperOS
+ * 上两者可能都收到同一次手势。若不拦，第一次退出设置、第二次会继续走到
+ * `backToHomeTab()` 把底栏切到默认启动页——用户看到的就是「从任何栏进设置，
+ * 返回都落到群晖」。180ms 远小于人手连续两次返回的间隔，不会误伤正常操作。
+ */
+private class BackThrottle {
+    private var lastAt = 0L
+
+    fun fire(action: () -> Unit) {
+        val now = System.currentTimeMillis()
+        if (now - lastAt < 180L) return
+        lastAt = now
+        action()
+    }
+}
+
+/**
  * 统一页面宿主：软件内所有页面共用这一个 AnimatedContent，没有第二套转场。
  *
  * 返回一律交给系统：返回键、Android 10+ 的左右边缘返回手势，最终都收敛成一次
@@ -342,7 +361,8 @@ fun PageHost(
     }
 
     // 系统返回（按键 / 手势 / 预测式返回）统一走这里，与 AppRoot 的 performBack 完全一致。
-    BackHandler(enabled = canGoBack) { currentOnBack() }
+    val backThrottle = remember { BackThrottle() }
+    BackHandler(enabled = canGoBack) { backThrottle.fire { currentOnBack() } }
 
     // 左边缘侧滑兜底：部分 ROM（MIUI/HyperOS）在页面刚切换后的一小段时间里
     // 会漏掉左边缘的系统返回手势，表现是「左边缘滑不动，先从右边滑一次才恢复」。
@@ -370,7 +390,7 @@ fun PageHost(
                     if (dragged > 0f) change.consume()
                 },
                 onDragEnd = {
-                    if (armed && dragged >= commitPx) currentOnBack()
+                    if (armed && dragged >= commitPx) backThrottle.fire { currentOnBack() }
                     armed = false
                     dragged = 0f
                 },

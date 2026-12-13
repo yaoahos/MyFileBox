@@ -403,7 +403,7 @@ data class MyFileBoxState(
     val localFolders: List<FolderCard> = emptyList(),
     val categoryCounts: Map<FileKind, Int> = emptyMap(),
     /**
-     * 首页「展开全部分类」是视图样式的一部分：切到别的页面再回来应保持展开，
+     * 首页「展开分类」是视图样式的一部分：切到别的页面再回来应保持展开，
      * 只有冷启动（进程重建、state 重新初始化）才回到默认收起。
      */
     val categoryExpanded: Boolean = false,
@@ -633,6 +633,14 @@ data class MyFileBoxState(
     val refreshing: Boolean = false,
     /** 最近一次页面导航方向：1=前进（右往左入），-1=返回（左往右入）。动画据此决定滑入方向。 */
     val navDir: Int = 1,
+    /**
+     * 进入系统页（设置 / 外观 / 关于 / 备份同步）时所在的底栏。
+     *
+     * 系统页期间若有异步流程改了 tab（例如冷启动自动重连群晖把 tab 切到 SYNO），
+     * 退出时就回不到原来那一栏——用户反馈的「从哪个底栏进设置，返回都落到群晖」。
+     * 因此进入时记下来源底栏，退出到 MAIN 时按它恢复。
+     */
+    val screenOriginTab: TabKey? = null,
 
     /**
      * 一次性「页面层级链」：传输记录跳转这种直接落到深页的导航，把

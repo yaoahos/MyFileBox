@@ -25,6 +25,36 @@ const val MODULE_LABEL_SYNO = "群晖文件"
 const val MODULE_LABEL_NET = "网络文件"
 
 /**
+ * 从搜索结果钻进来的目录页，面包屑首段用这两个名字。
+ *
+ * 用户在这里看到的目录是「某次搜索的一条结果点进去的」，不是从模块根目录一路走下来的。
+ * 若仍写「本地文件」「群晖文件」，面包屑读起来就像「我从本地文件根目录进到了这里」，
+ * 而实际路径可能压根不在根目录那一支——用户明确要求区分开。
+ */
+const val SEARCH_LABEL_LOCAL = "本地搜索"
+const val SEARCH_LABEL_SYNO = "群晖搜索"
+
+/**
+ * 面包屑首段该写什么。
+ *
+ * 两种状态互斥：
+ * - 正常浏览：写模块名（本地文件 / 群晖文件 / 网络文件），表示「从模块根目录进来的」；
+ * - 从搜索结果钻取：[drilledFromSearch] = true 时写「本地搜索 / 群晖搜索」，
+ *   表示这里的目录是「某条搜索结果点进去的」，未必在根目录那一支。
+ *
+ * 抽成纯函数是为了能被单测直接覆盖——它决定了用户对「我在哪」的第一印象。
+ * 网络位置没有服务端搜索，搜索结果只来自本地索引，不参与这个切换。
+ */
+fun breadcrumbModuleLabel(ctxLabel: String, drilledFromSearch: Boolean): String {
+    if (!drilledFromSearch) return ctxLabel
+    return when (ctxLabel) {
+        MODULE_LABEL_LOCAL -> SEARCH_LABEL_LOCAL
+        MODULE_LABEL_SYNO -> SEARCH_LABEL_SYNO
+        else -> ctxLabel
+    }
+}
+
+/**
  * 路径末段的用户可见名。
  *
  * 内部存储根目录是 `/storage/emulated/0`，末段正好是「0」。各处直接取末段当名字，
@@ -87,3 +117,4 @@ fun ancestorLevels(location: String, base: String = ""): List<PathLevel> {
         PathLevel(name, acc)
     }
 }
+

@@ -1,5 +1,12 @@
 package com.yaoahos.myfilebox.android.ui
 
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -326,7 +333,10 @@ fun FileRow(
         Column(Modifier.weight(1f).padding(start = 10.dp)) {
             Text(file.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle != null) {
-                Text(subtitle, fontSize = 10.sp, color = MutedText, maxLines = 1)
+                // maxLines = 1 时必须给 overflow：默认是 Clip，超长会被**硬剪**，
+                // 于是 `文件夹 · 时间 · 大小` 里的「大小」整段消失、只留下一个悬空的
+                // 「 · 」结尾（真机截图就是这样）。给 Ellipsis 至少能看出「还有内容」。
+                Text(subtitle, fontSize = 10.sp, color = MutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
             } else {
                 FileMetaLine(file)
             }
@@ -339,6 +349,17 @@ fun FileRow(
                     Icons.Filled.Star,
                     "取消收藏",
                     tint = semanticColors().star,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        } else if (onMore != null) {
+            // 行级「更多」。选择态下不显示：那时点一行是继续勾选，
+            // 多一个三点按钮只会让人误点到菜单。
+            IconButton(onClick = onMore, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    Icons.Outlined.MoreVert,
+                    "更多",
+                    tint = MutedText,
                     modifier = Modifier.size(19.dp)
                 )
             }
@@ -528,9 +549,12 @@ fun FloatingTabBar(
                         // 淡片颜色用白色：底栏本身有底色（浅色主题是 surface、深色是
                         // surfaceContainerHigh），叠 onSurface 淡片会把底栏压暗、看起来像
                         // 故障；白色淡片在两种主题下都是「亮一下」，正是 MyPurePlayer 的效果。
-                        .clip(RoundedCornerShape(18.dp))
+                        // 不再 clip：clip 会为这一栏建一个**边界为方**的离屏图层，
+                        // 圆角外侧仍会透出一丝直角边（浅色主题下尤其明显）。
+                        // 淡片本身按圆角路径绘制，形状已经正确，不需要再来一层裁剪。
                         .pressFeedback(
                             interaction,
+                            radius = 18.dp,
                             pressedScale = 0.94f,
                             overrideColor = Color.White
                         )
@@ -569,8 +593,56 @@ fun FloatingTabBar(
     }
 }
 
+// 设置页分区卡片的圆角。**必须唯一定义**：卡片容器与行内（拖拽抬起底色、
+// 按下高亮）都引用它，否则两处各写一个值就会出现「阴影/高亮范围比卡片小一圈」。
+/** 卡片的圆角半径。**淡片必须用同一个值**，否则淡片四角会比卡片更"方"，读起来像两套形状。 */
+val SETTINGS_CARD_RADIUS = 19.dp
+val SETTINGS_CARD_SHAPE = RoundedCornerShape(SETTINGS_CARD_RADIUS)
+
+/**
+ * 设置卡片内的按压高亮：**由卡片统一绘制**，而不是各行自己画。
+ *
+ * 为什么必须这样：行的绘制范围永远等于行自己的边界，它不可能超过自己贴到卡片
+ * 左右边缘；多行卡片里最外两行的圆角也只能由「卡片 + 行位置」共同决定。
+ * 行自己画时，两侧与圆角必然留一道缝——用户反馈的「两侧和圆角还是不贴合」就是它。
+ *
+ * 协议：行在被按下/被拖起时，把自己的矩形（相对卡片的坐标）写进这里；
+ * 卡片读出来，按同一份矩形画一块带圆角的淡片。一行退出时清空。
+ */
+internal class SettingsCardPressState {
+    /** 被按行的矩形（**相对卡片上沿**）。由行在布局后换算写入。 */
+    var rowTop by mutableFloatStateOf(0f)
+    var rowBottom by mutableFloatStateOf(0f)
+    var level by mutableFloatStateOf(0f)
+    var active by mutableStateOf(false)
+    /** 开启高亮的那一行的身份标记，用于只让发起者关闭它。 */
+    var holder: Any? = null
+    /** 卡片内容区在窗口中的 y 坐标，供行换算相对位置。 */
+    var cardTopInWindow by mutableFloatStateOf(0f)
+}
+
+internal val LocalSettingsCardPress = compositionLocalOf<SettingsCardPressState?> { null }
+
+/**
+ * 设置分组：一个标题 + 一张圆角卡片。
+ *
+ * **卡片不 clip，圆角只画在背景上。** 这是刻意的取舍：
+ * `ReorderableRow` 被拖起时会 `translationY` 移出卡片范围，若卡片套了 clip，
+ * 拖动中的行会被裁掉一半（排序功能直接不可用）。
+ *
+ * 因此**卡片不留纵向内边距**（早先有 `padding(vertical = 2.dp)`）：
+ * 那 2dp 会让行比卡片内区小一圈，按住时淡片与卡片描边之间露出一条缝，
+ * 用户明确要求「淡片要与描边重叠」。现在行直接铺到卡片边缘，
+ * 淡片按 [SETTINGS_CARD_RADIUS] 画圆角，与卡片严格重合。
+ */
 @Composable
 fun SettingsSection(title: String, content: @Composable () -> Unit) {
+    val pressState = remember { SettingsCardPressState() }
+    val density = LocalDensity.current
+    val radiusPx = with(density) { SETTINGS_CARD_RADIUS.toPx() }
+    val fill = pressFill()
+    // 高亮色随主题变化，绘制回调必须读 State（同 PressFeedback 里那个 drawWithCache 的坑）。
+    val fillState = rememberUpdatedState(fill)
     Column(Modifier.padding(horizontal = 16.dp, vertical = 7.dp)) {
         Text(
             title.uppercase(),
@@ -583,9 +655,50 @@ fun SettingsSection(title: String, content: @Composable () -> Unit) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(19.dp))
-                .padding(vertical = 2.dp)
-        ) { content() }
+                .background(MaterialTheme.colorScheme.surface, SETTINGS_CARD_SHAPE)
+                .onGloballyPositioned {
+                    pressState.cardTopInWindow = it.positionInWindow().y
+                }
+                // **高亮在卡片这一层绘制**，这样它天然与卡片同宽、与卡片圆角一致；
+                // 只有贴合上/下沿的行才画圆角（中间行直角），由实际几何位置判定。
+                // **用 drawBehind 而不是 drawWithCache。**
+                //
+                // drawWithCache 会把「创建那一刻的行矩形」烘焙进绘制回调：
+                // 行矩形是组合期才变化的普通值，缓存不会因它失效，
+                // 结果是高亮永远停在第一次按下的那一行——这正是
+                // PressFeedback 里 `level` 被捕获导致「淡片从不显示」的同一种坑。
+                // drawBehind 每次重绘都重新读 State，行换了、画的位置就跟着换。
+                .drawBehind {
+                    val st = pressState
+                    if (!st.active) return@drawBehind
+                    val lv = st.level
+                    if (lv <= 0.001f) return@drawBehind
+                    // **四角统一用卡片圆角，一律不做直角。**
+                    //
+                    // 早先按「是否贴卡片上/下沿」决定哪两个角带圆角、中间行直角，
+                    // 理由是「卡片内部不该画假圆角」。但实测读起来是一个条条块块的
+                    // 高亮：中间行是方角、首末行是圆角，同一张卡片里出现两种形状。
+                    // 用户要求「用区域形状一样的圆角」——高亮区域就是这一行，
+                    // 它的形状就该是这一行的圆角矩形，与卡片圆角同值，视觉才成一族。
+                    // 不再需要按几何位置判定：方形高亮块在圆角卡片里反而不成立。
+                    val shape = RoundedCornerShape(radiusPx)
+                    val hh = (st.rowBottom - st.rowTop).coerceAtLeast(0f)
+                    if (hh <= 0f) return@drawBehind
+                    val outline = shape.createOutline(Size(size.width, hh), layoutDirection, this)
+                    val path = Path().apply {
+                        addOutline(outline)
+                        translate(Offset(0f, st.rowTop))
+                    }
+                    val c = fillState.value
+                    drawPath(path, c.copy(alpha = c.alpha * lv))
+                }
+                // 行从这张卡片里读高亮状态，所以要在内容之上提供。
+                .then(Modifier)
+        ) {
+            CompositionLocalProvider(LocalSettingsCardPress provides pressState) {
+                content()
+            }
+        }
     }
 }
 

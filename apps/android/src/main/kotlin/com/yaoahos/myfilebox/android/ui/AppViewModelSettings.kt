@@ -235,11 +235,32 @@ internal fun AppViewModel.moveCategory(name: String, delta: Int) {
     }
 
 
-    /** Navigation follows "how you got here, that's how you go back". */
+    /**
+ * 退出系统页时该落在哪一栏。
+ *
+ * 只认进入那一页时记下的来源底栏；若那一栏已被用户隐藏，退回当前栏。
+ * 系统页之间互转（设置 → 关于 → 设置）时保留来源，直到真正回到 MAIN 才清空。
+ */
+internal fun tabAfterClosingScreen(
+    target: Screen,
+    originTab: TabKey?,
+    currentTab: TabKey,
+    visibleTabs: List<TabKey>
+): TabKey = if (target == Screen.MAIN) {
+    originTab?.takeIf { it in visibleTabs } ?: currentTab
+} else currentTab
+
+/** Navigation follows "how you got here, that's how you go back". */
 internal fun AppViewModel.openScreen(next: Screen) {
         if (next == state.screen) return
         val origin = state.screen
-        state = state.copy(screen = next, screenStack = state.screenStack + origin, navDir = 1)
+        state = state.copy(
+            screen = next,
+            screenStack = state.screenStack + origin,
+            navDir = 1,
+            // 从 MAIN 进第一个系统页时记下底栏；系统页互转时保留第一次的来源。
+            screenOriginTab = if (origin == Screen.MAIN) state.tab else state.screenOriginTab
+        )
     }
 
 
@@ -255,7 +276,15 @@ internal fun AppViewModel.openAppearance() { openScreen(Screen.APPEARANCE) }
 internal fun AppViewModel.closeScreen() {
         val stack = state.screenStack
         val target = stack.lastOrNull() ?: Screen.MAIN
-        state = state.copy(screen = target, screenStack = stack.dropLast(1), navDir = -1)
+        val tab = tabAfterClosingScreen(target, state.screenOriginTab, state.tab, visibleTabs())
+        state = state.copy(
+            screen = target,
+            screenStack = stack.dropLast(1),
+            navDir = -1,
+            tab = tab,
+            // 回到 MAIN 才算真正退出系统页，来源记录此时失效。
+            screenOriginTab = if (target == Screen.MAIN) null else state.screenOriginTab
+        )
     }
 
 
@@ -762,7 +791,7 @@ internal fun AppViewModel.openCleaner() {
     /** 返回是否保存成功；失败时对话框保持打开，用户不用重新输入。 */
     /**
      * 解析用户输入的服务器地址。支持三种写法：
-     * ① 纯 IP/域名（192.168.1.100）② 带端口（192.168.1.100:5255）③ 完整 URL（http://192.168.1.100:5255/dav）
+     * ① 纯 IP/域名（192.168.1.x）② 带端口（192.168.1.x:5255）③ 完整 URL（http://192.168.1.x:5255/dav）
      * 返回 (host, port, path)，port/path 为空串表示用户没填、用表单里的值。
      */
 internal fun AppViewModel.parseServerInput(raw: String): Triple<String, String, String> {

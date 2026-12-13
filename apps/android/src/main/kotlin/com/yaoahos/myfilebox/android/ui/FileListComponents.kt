@@ -1,5 +1,9 @@
 package com.yaoahos.myfilebox.android.ui
 
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -93,6 +97,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -206,32 +212,180 @@ fun StorageCard(
     }
 }
 
+/**
+ * 分类磁贴里的两行小字共用样式。
+ *
+ * **`includeFontPadding = false` 不能省。** 即使把 lineHeight 压到 15sp，
+ * Android 字体仍会额外保留上下 font padding（12sp 字约多出 2~3dp，且**下方多于上方**），
+ * 整列最底部就比顶部厚——用户反复反馈的「底部空隙更大」根子在这里。
+ * 关掉后文字占位等于字形高度，上下留白完全由 padding 决定。
+ *
+ * 行高 15sp、图标→文字间距 [CategoryIconTextGap] 是首页分类磁贴与设置页
+ * 分类排序网格的**唯一口径**，两处共用，避免同一套图标在两页读出不同的行距。
+ */
+internal val CategoryTextStyle = androidx.compose.ui.text.TextStyle(
+    fontSize = 12.sp,
+    lineHeight = 15.sp,
+    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)
+)
+
+/** 分类图标底边到文字顶边的间距。首页磁贴与设置页排序网格共用。 */
+internal val CategoryIconTextGap = 5.dp
+
+/**
+ * 分类磁贴「图标列」上下的留白。首页磁贴与设置页排序网格共用同一个值，
+ * 否则两页的图标→文字→间距看起来是两套口径（用户明确要求统一行距）。
+ */
+internal val CategoryTilePaddingY = 5.dp
+
+/**
+ * 分类图标（彩色圆角块）与其中 vector 的尺寸。首页磁贴与设置页排序网格共用。
+ *
+ * 抽成常量是因为用户会拿两页对照看：它们画的是同一套分类，图标一大一小、
+ * 圆角一粗一细时，读起来就是「设置页这一行跟首页的行距不一样」。
+ */
+internal val CategoryIconSize = 44.dp
+internal val CategoryIconRadius = 14.dp
+internal val CategoryIconGlyphSize = 21.dp
+
 @Composable
-fun CategoryTile(name: String, count: String, icon: ImageVector, tint: Color, onClick: () -> Unit = {}) {
+fun CategoryTile(
+    name: String,
+    count: String,
+    icon: ImageVector,
+    tint: Color,
+    onClick: () -> Unit = {}
+) {
     val interaction = remember { MutableInteractionSource() }
-    // **点击与按压反馈只作用在图标色块上**，名称与数量只是标签。
+    // 「吃掉紧随长按的那一次 click」的标记。
     //
-    // 早先整列（色块 + 两行文字）都是点击区：点一下连名字和数量一起亮起来，
-    // 视觉上等于「整块卡片被按了」。用户要求的是「点按长按只选中图标即可」——
-    // 色块本身就是入口，文字是它的说明，不该跟着动。
-    // 触控面积仍然是整块色块（44dp），比纯图标大，符合最小触控区要求。
+    // **必须自动过期，不能只靠 click 把它清掉。**
+    // 真机上长按并不一定派发 click（Compose 只在长按被判成 click 时才派发），
+    // 早先的写法只在 click 到来时清零 → 标记永久挂着，把下一次真正的点按吃掉，
+    // 于是「长按之后第一次点按没反应、第二次才生效」（用户反馈）。
+    // 现在由下面的 LaunchedEffect 在长按判定后按 LONG_PRESS_CLICK_GUARD_MS 自动清除：
+    // 既拦住长按尾巴，又不影响之后任何一次点按。
+    val swallowNextClick = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val longPressTick = remember { mutableIntStateOf(0) }
+    LaunchedEffect(longPressTick.intValue) {
+        if (longPressTick.intValue > 0) {
+            delay(LONG_PRESS_CLICK_GUARD_MS)
+            swallowNextClick.set(false)
+        }
+    }
+    // 「长按成立、等松手再进入」的标记。
+    // combinedClickable 没有抬手回调，所以在下面的 pointerInput 里等 finalUp。
+    val pendingLongPressEnter = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    // **必须放在 clickable 之前，且显式指定 Initial pass。**
+    //
+    // 上一版只写了 pointerInput + waitForUpOrCancellation()，注释说「用 Initial pass」
+    // 但实际没传 pass —— pointerInput 默认走 Main pass，而 Main pass 的顺序是
+    // **从子到父**：内层的 combinedClickable 先收到并消费 up，`waitForUpOrCancellation`
+    // 在这里看到的是已消费事件，直接返回 null。结果就是「长按松手不进分类」。
+    //
+    // 现在显式 awaitPointerEvent(PointerEventPass.Initial)：Initial pass 从父到子，
+    // 外层先于 clickable 看到 down/up；只看不消费，点按/长按的既有判定完全不受影响。
+    val longPressReleaseGuard = Modifier.pointerInput(onClick) {
+        awaitEachGesture {
+            // 逐帧等这次手势的抬手。Initial pass 从父到子，外层先于内层
+            // combinedClickable 看到 up；此时 up 尚未被消费，changedToUp() 成立。
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.changes.any { it.changedToUp() }) break
+            }
+            if (pendingLongPressEnter.getAndSet(false)) {
+                // **在这里重新置拦截标记**：长按成立时置的那一次，
+                // 会在 LONG_PRESS_CLICK_GUARD_MS（300ms）后自动过期；
+                // 用户按住超过 300ms 再松手，标记已经没了，
+                // 松手后 combinedClickable 仍可能再派发一次 click —— 那就进两次。
+                // 进入动作发生的同时再置一次，保证抬起那次 click 被吃掉。
+                swallowNextClick.set(true)
+                longPressTick.intValue++
+                onClick()
+            }
+        }
+    }
+    // **点击 / 按压反馈覆盖「图标 + 名称 + 数量」这一整列。**
+    //
+    // 早先只有 44dp 的图标色块可点，名称与数量只是标签：命中区太小，
+    // 手指落在文字上就没反应，而文字恰是这类磁贴视觉上最大的一块。
+    // 用户要求把范围扩到「图标、名称、数量」，并且宽度拉长到与下方文件夹项一致。
+    //
+    // 点按与长按**都进分类页**。
+    //
+    // 曾经长按被设成空操作（认为是「磁贴没有长按语义」），但用户反馈
+    // 「长按松开没有反应」——这里没有多选/拖拽，长按就该等同点按。
+    // 保留标记只为拦住长按尾巴可能再派发的那次 click，避免进两次。
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.padding(vertical = 2.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(longPressReleaseGuard)
+            .clip(RoundedCornerShape(12.dp))
+            // 按压淡片口径与 MyPurePlayer 的 GlassPress 一致（见 pressFill）：
+            // 亮色主题主色 20%、深色白 12%，按**本磁贴自己的圆角**（12dp）铺，
+            // 不再是一块矩形。这里显式给 radius 让它与上面的 clip 对齐。
+            .pressFeedback(interaction, radius = 12.dp)
+            .hapticCombinedClickable(
+                interactionSource = interaction,
+                onClick = {
+                    // 长按尾巴的那一次 click 丢弃；否则正常进入。
+                    //
+                    // 标记由下面的 LaunchedEffect 自动过期（长按判定后 LONG_PRESS_CLICK_GUARD_MS），
+                    // 所以它只会拦「紧随长按」的这一下，绝不会影响之后任何一次点按。
+                    if (!swallowNextClick.getAndSet(false)) onClick()
+                },
+                onLongClick = {
+                    // **长按要等到松手才进入分类，不是一按满阈值就跳走。**
+                    //
+                    // 上一版在 onLongClick 里直接 onClick()，长按判定成立（约 400ms）
+                    // 的那一瞬间页面就切走了，手指还按着屏幕——手感是「被拽进去的」。
+                    // 现在只在这里置一个「等松手」标记，由下面的检测在抬手时执行：
+                    // 长按 → 继续按住（亮片一直亮）→ 松手 → 进入。
+                    pendingLongPressEnter.set(true)
+                    // 拦截紧随其后的那次 click：进入已经由松手逻辑完成，不拦会进两次。
+                    swallowNextClick.set(true)
+                    longPressTick.intValue++
+                }
+            )
+            // 上下留白与设置页排序网格共用 [CategoryTilePaddingY]，两页行距必须一致。
+            .padding(vertical = CategoryTilePaddingY)
     ) {
         Box(
             Modifier
-                .size(44.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .pressFeedback(interaction, overrideColor = Color.White)
-                .hapticClickable(interactionSource = interaction, onClick = onClick)
+                .size(CategoryIconSize)
+                .clip(RoundedCornerShape(CategoryIconRadius))
                 .background(tint),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, null, tint = Color.White, modifier = Modifier.size(21.dp))
+            Icon(icon, null, tint = Color.White, modifier = Modifier.size(CategoryIconGlyphSize))
         }
-        Text(name, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 6.dp))
-        Text(count, fontSize = 12.sp, color = MutedText, modifier = Modifier.padding(top = 1.dp))
+        // **文字必须压掉自带行高，否则「底部空隙更大」永远修不掉。**
+        //
+        // 12sp 的 Text 用默认 lineHeight（约 1.4 倍字号 ≈ 16.8dp），而字形只占约 12dp，
+        // 多出来的部分全部落在字形**下方**。叠加到整列最底部，读起来就是
+        // 「图标上方留白正常、文字下方明显更宽」（用户反复反馈的就是这个不对称）。
+        //
+        // 把 lineHeight 压到接近字号（14/12），文本框高度≈字形高度，
+        // 上下留白才由 padding 精确控制。
+        // **includeFontPadding = false 是关键。**
+        //
+        // 即使把 lineHeight 压到 14sp，Android 字体仍会额外保留上下 font padding
+        //（12sp 字约多出 2~3dp，且**下方多于上方**），整列最底部就比顶部厚。
+        // 关掉它之后，文字占位等于字形高度，上下留白完全由 padding 决定。
+        Text(
+            name,
+            style = CategoryTextStyle,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(top = CategoryIconTextGap)
+        )
+        Text(
+            count,
+            style = CategoryTextStyle,
+            color = MutedText,
+            // 标题→数量比「图标→标题」收一档，两段行距才有主次；两处共用同一样式。
+            modifier = Modifier.padding(top = 2.dp)
+        )
     }
 }
 
@@ -575,10 +729,11 @@ private fun HomeFileTile(
                     shape = shape
                 ) else Modifier
             )
-            .pressFeedback(interaction)
+            // 圆角与所在行的 shape 对齐（10dp）：淡片默认 14dp 会被外层 clip 裁成 10dp，
+            // 显式给值后两者一致，不依赖裁剪。
+            .pressFeedback(interaction, radius = 10.dp)
             .hapticCombinedClickable(
                 interactionSource = interaction,
-                indication = LocalIndication.current,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
@@ -637,10 +792,11 @@ private fun FolderTile(
                     shape = shape
                 ) else Modifier
             )
-            .pressFeedback(interaction)
+            // 圆角与所在行的 shape 对齐（10dp）：淡片默认 14dp 会被外层 clip 裁成 10dp，
+            // 显式给值后两者一致，不依赖裁剪。
+            .pressFeedback(interaction, radius = 10.dp)
             .hapticCombinedClickable(
                 interactionSource = interaction,
-                indication = LocalIndication.current,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
@@ -722,10 +878,11 @@ fun BrowserFolderTile(
                     shape = shape
                 ) else Modifier
             )
-            .pressFeedback(interaction)
+            // 圆角与所在行的 shape 对齐（10dp）：淡片默认 14dp 会被外层 clip 裁成 10dp，
+            // 显式给值后两者一致，不依赖裁剪。
+            .pressFeedback(interaction, radius = 10.dp)
             .hapticCombinedClickable(
                 interactionSource = interaction,
-                indication = LocalIndication.current,
                 onClick = onClick,
                 onLongClick = onLongClick
             )

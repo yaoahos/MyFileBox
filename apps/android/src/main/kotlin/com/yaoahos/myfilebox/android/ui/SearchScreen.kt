@@ -3,7 +3,6 @@ package com.yaoahos.myfilebox.android.ui
 import com.yaoahos.myfilebox.core.MODULE_LABEL_LOCAL
 import com.yaoahos.myfilebox.core.MODULE_LABEL_NET
 import com.yaoahos.myfilebox.core.MODULE_LABEL_SYNO
-import com.yaoahos.myfilebox.core.displayLeaf
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -40,6 +39,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Search
@@ -397,7 +397,13 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
                         else -> RectangleShape
                     }
                     Column(
-                        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, shape)
+                        // 先 clip 再 background：整块结果卡是圆角的，而行内的按压高亮
+                        // 是一整块矩形（行本身用 RectangleShape，行与行之间不该有缝）。
+                        // 不加 clip 时，按下首行 / 末行会让高亮盖住卡片的圆角、
+                        // 在四角露出直角（与设置页分区卡是同一个问题）。
+                        Modifier.fillMaxWidth()
+                            .clip(shape)
+                            .background(MaterialTheme.colorScheme.surface, shape)
                     ) {
                         FileRow(
                             file,
@@ -407,11 +413,14 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
                             // 会把首屏和带宽全拖垮（DS file 的搜索结果同样只用类型图标）。
                             thumbs = false,
                             onLongClick = { vm.toggleSearchSelected(file) },
-                            subtitle = listOf(
-                                friendlyFolder(file.folder, state.localRoot),
-                                file.timeLabel,
-                                file.sizeLabel
-                            ).filter { it.isNotBlank() }.joinToString(" · "),
+                            // 副标题：**文件**给「修改时间 · 大小」，不再显示所在文件夹名
+                            //（原先那一段长目录名会把时间和大小全挤出去，还要额外做截断）。
+                            // **文件夹**的大小本就是空串，于是这里自然只剩时间——保持原样不动。
+                            subtitle = listOf(file.timeLabel, file.sizeLabel)
+                                .filter { it.isNotBlank() }.joinToString(" · "),
+                            // 主标题保持原样：用户要截的是副标题里的小字文件夹名，不是文件名。
+                            // 文件夹点它就是进目录，不需要「更多」入口；
+                            // 文件的操作收在选择态底栏的「更多」里（见下方 SelectionMoreSheet）。
                             onMore = null,
                             // 关掉行自身的 12dp 圆角裁剪：搜索结果是「一整块连续卡片」，
                             // 每行再各自圆角就会在行与行之间露出底色，看着像一条条分割线。
@@ -496,6 +505,13 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
             add(SelectionAction(Icons.Outlined.Info, "查看详情", enabled = chosen.size == 1) {
                 showMore = false
                 chosen.singleOrNull()?.let(vm::showDetail)
+            })
+            // 「在文件夹中显示」：选中单个文件时，进到它所在的目录看看同目录还有什么。
+            // 只对单个文件开放——多选时没有唯一的「那个文件夹」，文件夹本身点一下就能进。
+            val singleFile = chosen.singleOrNull()?.takeIf { !it.isFolder }
+            add(SelectionAction(Icons.Outlined.FolderOpen, "在文件夹中显示", enabled = singleFile != null) {
+                showMore = false
+                singleFile?.let { vm.openSearchResultFolder(it) }
             })
         }
         SelectionMoreSheet(actions = actions, onDismiss = { showMore = false })
@@ -685,6 +701,3 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
         }
     }
 }
-
-private fun friendlyFolder(name: String, localRoot: String): String =
-    displayLeaf(name, localRoot, "内部存储")

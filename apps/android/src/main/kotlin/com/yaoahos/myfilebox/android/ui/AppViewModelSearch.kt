@@ -241,55 +241,40 @@ internal fun AppViewModel.runLocalSearch() {
 
 
 internal fun AppViewModel.setSearchFolder(folder: String, label: String = "") {
+        val search = state.search ?: return
         state = state.copy(
-            search = state.search?.copy(
+            search = search.copy(
                 folder = folder,
                 folderLabel = when {
                     folder == "all" -> "所有位置"
                     label.isNotBlank() -> label
-                    else -> state.search?.folderLabel ?: "所有位置"
+                    else -> search.folderLabel.ifBlank { "所有位置" }
                 }
             ),
             // 换搜索位置 = 换结果集，旧勾选不再可见，一并清掉。
             searchSelected = emptySet(),
             searchSelecting = false
         )
-        // 换位置 = 换搜索范围，本地与群晖都要重新搜：
-        // - 本地：遍历范围就是从「位置」来的（选了具体目录只扫那一支）；
-        // - 群晖：服务端搜索的 folder_path 也来自这个位置，不重发就会拿到旧范围的结果。
-        // 网络端（SMB/FTP/WebDAV）没有服务端搜索，索引是全连接的，只在前端收窄即可。
-        // 换位置是离散选择，用户期待立刻生效：同步提交草稿并标记已提交，
-        // 否则界面会因为 hasSubmitted=false 而空白一片，什么都没提示。
-        state = state.copy(
-            search = state.search?.copy(
-                submittedQuery = state.search?.query ?: "",
-                hasSubmitted = true
-            )
-        )
-        when (state.search?.ctx) {
-            FileContext.LOCAL -> runLocalSearch()
-            FileContext.SYNO -> runSynoServerSearch()
-            else -> Unit
-        }
+        // **换位置不发起搜索，只改条件。**
+        //
+        // 位置与后缀都是搜索条件，只有点搜索键（或回车）才算用户决定要搜这一批。
+        // 早先这里同步提交草稿并立刻重发请求：用户只是挑了个共享，界面就自己搜起来，
+        // 一次远端搜索几百毫秒到几秒，还会把当前结果整片换掉。
+        //
+        // 不重搜也不损失什么：searchResults 会按 search.folder 再收窄一遍
+        //（见 matchesFolder），现有结果立即按新位置生效。
     }
 
 
 internal fun AppViewModel.setSearchExt(ext: String) {
+        val search = state.search ?: return
         state = state.copy(
-            // 后缀同位置一样是离散选择：同步提交草稿并标记已提交，
-            // 否则选了后缀却因为 hasSubmitted=false 什么都不显示。
-            search = state.search?.copy(ext = ext, submittedQuery = state.search?.query ?: "", hasSubmitted = true),
+            // 后缀同位置一样只改条件，不提交、不搜索。
+            search = search.copy(ext = ext),
             searchSelected = emptySet(),
             searchSelecting = false
         )
-        // 后缀参与遍历时的提前停止判定，所以本地要重扫一遍才能拿到「只有后缀」的结果。
-        when (state.search?.ctx) {
-            FileContext.LOCAL -> runLocalSearch()
-            // 群晖：服务端实时搜索（NAS 自己遍历），不再重建索引。
-            FileContext.SYNO -> runSynoServerSearch()
-            // 网络（SMB/FTP/WebDAV）没有服务端搜索，只能靠索引。
-            else -> ensureSearchIndex()
-        }
+        // searchResults 会按 ext 再筛一遍，选完后缀现有结果立即按新口径收窄。
     }
 
 
@@ -452,15 +437,15 @@ internal fun AppViewModel.runSynoServerSearch() {
         //
         // 旧实现这里会让 roots 退化成 `listOf("/")`，而 DSM 的 Search.start 不接受
         // 根路径作为 folder_path（返回错误或空结果）——用户看到的就是「搜什么都搜不到」。
-        // 现在直接报「共享未加载」，让用户先刷一下群晖首页，而不是给一个假的空结果。
-        if (roots.isEmpty()) {
-            state = state.copy(
-                searchIndexSyno = emptyList(),
-                searchIndexing = false,
-                message = "群晖共享文件夹尚未加载，请先回到群晖页面刷新"
-            )
-            return
-        }
+        //
+        // **但直接报「共享未加载」也是错的**：全新安装后第一次进搜索页时，
+        // `state.shares` 一定是空的（它只在进入群晖页触发 refreshSyno 时才填充），
+        // 于是首次搜索必然扑空、用户被告知「先回去刷新一下」；等他刷完再搜第二次
+        // 就正常了——这正是「安装后第一次群晖搜索搜不到结果、第二次就正常」的真因。
+        // 现在：shares 为空时**就地补一次加载**，拿到共享再继续这次搜索，
+        // 用户不需要先跑去群晖页点刷新。
+        // roots 为空时**在下面的 searchJob 里先补加载共享**（不在这里阻塞主线程）。
+        // 补加载成功就以它为搜索范围；失败才提示。
         searchJob?.cancel()
         val cancelFlag = java.util.concurrent.atomic.AtomicBoolean(false)
         // **本次搜索的序号**：回调里必须校验它仍是当前那次，才允许写回状态。
@@ -490,6 +475,37 @@ internal fun AppViewModel.runSynoServerSearch() {
         val lastUiAt = java.util.concurrent.atomic.AtomicLong(0L)
         state = state.copy(searchIndexing = true, searchIndexSyno = emptyList())
         searchJob = viewModelScope.launch {
+            // **首次搜索补加载共享列表。**
+            //
+            // 全新安装后第一次进搜索页时 `state.shares` 必然是空的（它只在进入群晖页
+            // 触发 refreshSyno 时才填充），旧实现直接报「共享未加载、请先回去刷新」，
+            // 于是「第一次搜不到、手动刷新后第二次才正常」。这里就地补一次，
+            // 拿到共享再继续本次搜索；顺带预建了连接（首次 TLS 握手提前完成），
+            // 后续那次 search 也不会再吃一遍建连开销。
+            var foldersToSearch = roots
+            if (foldersToSearch.isEmpty()) {
+                val loaded = withContext(Dispatchers.IO) {
+                    runCatching { dsm.shares(session) }.getOrNull()
+                }.orEmpty()
+                if (!stillCurrent()) return@launch
+                if (loaded.isNotEmpty()) {
+                    state = state.copy(shares = loaded)
+                    val searchNow = state.search
+                    foldersToSearch = when {
+                        searchNow != null && searchNow.folder.isNotBlank() && searchNow.folder != "all" ->
+                            listOf(searchNow.folder)
+                        else -> loaded.map { it.path }
+                    }.filter { it.isNotBlank() }
+                }
+            }
+            if (foldersToSearch.isEmpty()) {
+                state = state.copy(
+                    searchIndexSyno = emptyList(),
+                    searchIndexing = false,
+                    message = "群晖共享文件夹尚未加载，请检查群晖连接后重试"
+                )
+                return@launch
+            }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     // **一次任务搜索全部共享**（不做按共享并发）。
@@ -502,7 +518,7 @@ internal fun AppViewModel.runSynoServerSearch() {
                     // 因此回到单任务。
                     dsm.searchFiles(
                         session = session,
-                        folders = roots,
+                        folders = foldersToSearch,
                         keyword = query,
                         extensions = ext,
                         onDiag = { line ->
@@ -882,14 +898,73 @@ internal fun AppViewModel.openSearchResult(file: FileEntry) {
                 browser = state.browser?.copy(fromSearchResult = false),
                 search = state.search?.copy(searchDrillPath = state.browser?.location.orEmpty())
             )
-            android.util.Log.i(
-                "MyFileBoxSearch",
-                "openSearchResult dir: ext=[${state.search?.ext}] folder=${state.search?.folder} " +
-                    "drill=${state.search?.searchDrillPath} stack=${state.browserStack.size}"
-            )
         } else {
             // 打开文件不切页面（requestOpen 只是发起「用某应用打开」），
             // 所以这里也不该关掉搜索页——用户关掉文件回来看见的应该还是原来的结果列表。
             requestOpen(file)
         }
     }
+
+
+/**
+ * 「在文件夹中显示」：进入这个文件所在的目录，并把它选中 / 高亮。
+ *
+ * 搜索结果里文件夹能直接点进去，文件却只能打开——用户想「看看这个文件在哪个目录、
+ * 同目录还有什么」时无处可去（用户原话：「搜到文件时不能进入文件所在文件夹」）。
+ *
+ * 实现与 [openSearchResult] 进目录走同一套机制（临时来源页 + searchDrillPath），
+ * 区别只在目标目录是**父目录**而不是条目自身：
+ * - 保留搜索态，返回时回到搜索结果、关键词与筛选都还在；
+ * - 目录页用父目录的路径打开，条目标题取末段。
+ */
+internal fun AppViewModel.openSearchResultFolder(file: FileEntry) {
+    val ctx = state.search?.ctx ?: contextOf(state.tab)
+    // 文件所在目录：优先用 path 的父目录；path 为空时退回 folder 字段。
+    val parentPath = file.path.substringBeforeLast('/', "")
+        .ifBlank { file.folder }
+    if (parentPath.isBlank()) {
+        state = state.copy(message = "找不到这个文件所在的文件夹")
+        return
+    }
+    val netId = state.browser?.netId ?: state.connections.firstOrNull { conn ->
+        val root = network.rootPath(conn)
+        parentPath.startsWith(root) || (conn.host.isNotBlank() && parentPath.contains(conn.host))
+    }?.id
+    val parentName = parentPath.substringAfterLast('/').ifBlank { parentPath }
+    state = state.copy(
+        browser = BrowserState(
+            title = parentName,
+            path = parentName,
+            ctx = ctx,
+            items = emptyList(),
+            grid = state.prefs.tabViews[ctx.name.lowercase()] == "grid",
+            netId = netId,
+            location = parentPath,
+            fromSearchResult = true
+        ),
+        browserStack = emptyList()
+    )
+    // 用一个只带 location 的条目交给 openFolder：它按 location 列出目录内容。
+    openFolder(
+        file.copy(
+            name = parentName,
+            path = parentPath,
+            kind = FileKind.FOLDER,
+            folder = parentPath.substringBeforeLast('/')
+                .substringAfterLast('/')
+        )
+    )
+    state = state.copy(
+        browser = state.browser?.copy(fromSearchResult = false),
+        search = state.search?.copy(searchDrillPath = state.browser?.location.orEmpty())
+    )
+}
+
+
+/**
+ * 搜索结果的「更多」菜单项。
+ *
+ * 文件夹没有额外操作（点它本身就是进目录）；文件需要「在文件夹中显示」，
+ * 让用户能进到它所在的目录。返回 null 表示这一行不挂「更多」入口。
+ */
+internal fun searchResultMenuAction(file: FileEntry): String? = if (file.isFolder) null else "在文件夹中显示"

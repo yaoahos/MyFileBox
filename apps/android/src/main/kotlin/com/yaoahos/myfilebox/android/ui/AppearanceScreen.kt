@@ -1,5 +1,7 @@
 package com.yaoahos.myfilebox.android.ui
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -165,10 +167,17 @@ fun AppearanceScreen(state: MyFileBoxState, vm: AppViewModel) {
             // ---------------------------------------------------------- 动态取色
             item {
                 SettingsSection("动态取色") {
+                    val wallpaperInteraction = remember { MutableInteractionSource() }
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clickable(enabled = dynamicSupported) { vm.setDynamicColor(!theme.dynamic) }
+                            // 与设置页其它行同一套按压反馈（主题色极淡片），
+                            // 不再用裸 clickable 的默认方形波纹。
+                            .pressFeedback(wallpaperInteraction)
+                            .hapticClickable(
+                                interactionSource = wallpaperInteraction,
+                                                enabled = dynamicSupported
+                            ) { vm.setDynamicColor(!theme.dynamic) }
                             .padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -424,12 +433,26 @@ private fun SegmentedThemeMode(
             ThemeMode.DARK to "夜间"
         ).forEach { (mode, label) ->
             val active = current == mode
+            val segInteraction = remember { MutableInteractionSource() }
             Box(
                 Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
-                    .clickable { onSelect(mode) }
+                    // 与「默认启动页」勾选行同一套按压反馈（见 SettingsScreens 的 DefaultTabRow）：
+                    // 裸 clickable 的 ripple 是矩形，落在 9dp 圆角的小格上会露出直角。
+                    .background(
+                        if (active) MaterialTheme.colorScheme.surface else Color.Transparent,
+                        RoundedCornerShape(9.dp)
+                    )
+                    // 同「默认启动页」：分段控件每一格自己画，不交给卡片（见 pressFeedback 的注释）。
+                    .pressFeedback(
+                        segInteraction,
+                        radius = 9.dp,
+                        useCardHighlight = false
+                    )
+                    .hapticClickable(
+                        interactionSource = segInteraction,
+                        onClick = { onSelect(mode) }
+                    )
                     .padding(vertical = 8.dp),
                 contentAlignment = Alignment.Center
             ) {

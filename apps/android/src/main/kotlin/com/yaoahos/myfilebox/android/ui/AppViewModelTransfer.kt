@@ -2029,8 +2029,40 @@ internal suspend fun AppViewModel.downloadToLocal(
 
         // 每个子文件已写字节（只增不减）；父进度 = 各子项之和，天然单调，乱序完成也不会回退。
         val childBytes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        // 每个子文件**从响应头拿到的真实总字节**（Content-Length，续传时含已落盘部分）。
+        //
+        // 这是「恢复下载后没有已下载 / 总大小」的兜底：任务级分母原本只由列表数据
+        // `entry.sizeBytes` 求和得出，那条数据一旦为 0（恢复时常见）就永远没有分母，
+        // 卡片只能显示一个不动的进度条 + 「正在传输」。下载层其实一直知道真实长度，
+        // 这里把它收集起来，按下式重算分母：
+        //   分母 = 已拿到真实长度的文件之和 + 尚未拿到长度的文件按列表 size 求和
+        // 尚未开始的文件仍用列表值，已知的用真实值——两种来源不会互相污染。
+        val childTotals = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        val listBytesByRel = java.util.concurrent.ConcurrentHashMap<String, Long>()
         val finishedCount = java.util.concurrent.atomic.AtomicInteger(0)
         fun aggregateBytes(): Long = childBytes.values.sum()
+
+        /**
+         * 重新计算任务级总字节并上报。
+         *
+         * 只有在「真实长度已知」或「列表 size 有效」的条目才计入，因此不会因为
+         * 某个文件拿不到长度就把分母算小（那会让进度条冲到 100%）。
+         */
+        fun pushTotalBytes() {
+            val known = childTotals.entries.sumOf { (rel, total) ->
+                total.takeIf { it > 0L } ?: listBytesByRel[rel]?.coerceAtLeast(0L) ?: 0L
+            }
+            val rest = listBytesByRel.entries
+                // 注意：ConcurrentHashMap 上 `in` 会走 containsValue，语义不对，必须显式 containsKey。
+                .filter { !childTotals.containsKey(it.key) }
+                .sumOf { it.value.coerceAtLeast(0L) }
+            val sum = known + rest
+            if (sum > 0L) onTotalBytes(sum)
+        }
+        // 列表侧给出的每文件大小（可能为 0）。先灌进来，之后每个文件真实长度到了再覆盖。
+        pending.forEach { (rel, e) ->
+            if (e != null) listBytesByRel[rel] = e.sizeBytes.coerceAtLeast(0L)
+        }
         // 并行下同名的源文件（从不同目录多选）可能落到同一个目标名，先到先得地占用，
         // 否则两个协程同时 uniqueTarget() 会拿到同一路径、互相覆盖。
         val reservedTargets = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -2176,7 +2208,15 @@ internal suspend fun AppViewModel.downloadToLocal(
                             if (!resumeFromPart && partFile.exists()) runCatching { partFile.delete() }
                             dsm.download(
                                 session, entry.path, unique, fileBytes, abortCheck,
-                                resume = resumeFromPart && partFile.exists()
+                                resume = resumeFromPart && partFile.exists(),
+                                // 用响应头的真实长度补分母：恢复下载时列表 size 常常是 0，
+                                // 只靠它会让进度条永远没有已下载 / 总大小。
+                                onTotal = { total ->
+                                    if (total > 0L) {
+                                        childTotals[rel] = total
+                                        pushTotalBytes()
+                                    }
+                                }
                             )
                         }
                     }

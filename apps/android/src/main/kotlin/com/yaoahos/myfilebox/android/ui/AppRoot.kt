@@ -97,6 +97,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.view.WindowCompat
 import com.yaoahos.myfilebox.android.ui.theme.MyFileBoxTheme
 import com.yaoahos.myfilebox.core.FileEntry
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import com.yaoahos.myfilebox.core.FileKind
@@ -874,6 +875,15 @@ private fun OpenWithDialog(
         onDismissRequest = onDismiss,
         title = { Text("打开方式", fontWeight = FontWeight.Bold) },
         text = {
+            // **不要在这里再套 verticalScroll / heightIn(max)。**
+            //
+            // M3 AlertDialog 的 text 槽自带 `verticalScroll + weight(1f, fill=false)`，
+            // 会按屏幕可用高度给内容区分配空间、超出即滚动。早先里面又套了一层
+            // `verticalScroll().heightIn(max = 520.dp)`，变成**双重滚动嵌套**：
+            // 外层滚到底时内层还停着，最底部的说明文字第二行就被内层的可视边界
+            // 裁掉半截（用户截图里「首次用某个应用打开时…」断在第二行中间），
+            // 而且写死的 520dp 与小屏对话框可用高度不符，进一步错位。
+            // 去掉内层滚动后，整块内容交给 M3 那一条滚动链，任何一项都不会被裁。
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 6.dp)) {
                     Icon(
@@ -965,9 +975,14 @@ private fun OpenWithDialog(
                     lineHeight = 16.sp,
                     modifier = Modifier.padding(bottom = 4.dp)
                 )
-                // 高度放宽到 420dp：只声明通配的万能查看器（WPS 等）排在具体应用之后，
-                // 320dp 时代它们会被挤出可视区，用户以为「列表里没有 WPS」。
-                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                // **整块内容统一滚动，不再让应用列表单独限高。**
+                //
+                // 早先只有列表自己有 `heightIn(max = 420.dp).verticalScroll`，而标题行、
+                // 说明文字、MIUI 提示、分割线、系统选择器都在滚动区外：
+                // 加起来一旦超过对话框可用高度，列表就被压成很小的窗口，甚至整块溢出——
+                // 用户看到的就是「应用列表显示不全」。现在把这些放进同一个滚动列，
+                // 内容再多也只是需要滑动，不会有任何一项被挤掉。
+                Column {
                     apps.forEach { app ->
                         // 图标异步取：原来在组合里同步 getApplicationIcon().toBitmap()，
                         // 每多一个应用就多一次解码 + 一次缩放，弹窗刚出来的那一帧全压在主线程上
@@ -1049,9 +1064,43 @@ private fun OpenWithDialog(
                         modifier = Modifier.padding(start = 12.dp)
                     )
                 }
+                // **取消按钮自绘并放进内容区，不再用 confirmButton 槽。**
+                //
+                // M3 的 confirmButton 会被塞进一个 FlowRow，FlowRow 自身有 40dp 最小高度，
+                // 里面的 TextButton 又是 40dp minHeight + 48dp minimumInteractiveComponentSize
+                // ——一行「取消」文字被撑出大片上下空白（用户截图里取消按钮上方到系统选择器、
+                // 下方到对话框底边各空一大截）。外部 heightIn 压不掉这些内部约束（与
+                // 「展开分类」踩过的是同一个坑）。把按钮移进内容区自绘，高度只由文字决定。
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    val cancelInteraction = remember { MutableInteractionSource() }
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .pressFeedback(cancelInteraction, radius = 8.dp)
+                            .hapticClickable(
+                                interactionSource = cancelInteraction,
+                                onClick = onDismiss
+                            )
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "取消",
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        // confirmButton 在 M3 是必填槽：传空实现，让它的 FlowRow 不占高度。
+        // 真正的「取消」已在上面内容区自绘，避免 TextButton 的 48dp 最小高度空白。
+        confirmButton = {}
     )
 }
 

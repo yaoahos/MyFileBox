@@ -269,7 +269,7 @@ class DsmRepository {
                     endpoints.putIfAbsent(base, QuickConnectEndpoint(base, "中转", QcChannel.RELAY))
                 }
                 // QuickConnect 真正的中继 API 入口（DS file / DSM 网页版同款）：
-                //   https://<id>.<relay_region>.quickconnect.<tld>   例：yaoahos.cn.quickconnect.cn
+                //   https://<id>.<relay_region>.quickconnect.<tld>   例：<id>.cn.quickconnect.cn
                 // 该域名在 443 上会 307 跳到实际节点 <id>.<region><n>.quickconnect.<tld>
                 //（cn5 / cn6 …），由中继直接转发 DSM WebAPI。
                 // 旧实现拼的 <id>.quickconnect.to / .cn / .com 是「Access via Synology」门户页，
@@ -547,10 +547,8 @@ class DsmRepository {
                 val itemPath = item.optString("path")
                 val isDir = item.optBoolean("isdir")
                 val additional = item.optJSONObject("additional")
-                val size = additional?.optLong("size", 0L)
-                    ?: additional?.optJSONObject("size")?.optLong("size", 0L)
-                    ?: 0L
-                val mtime = additional?.optJSONObject("time")?.optLong("mtime", 0L) ?: 0L
+                val size = additionalSize(additional)
+                val mtime = additionalMtime(additional)
                 FileEntry(
                     id = itemPath,
                     name = name,
@@ -587,7 +585,19 @@ class DsmRepository {
         target: File,
         onBytes: ((Long) -> Unit)? = null,
         shouldAbort: () -> Boolean = { false },
-        resume: Boolean = false
+        resume: Boolean = false,
+        /**
+         * 这份文件的真实总字节数。
+         *
+         * 由响应头 `Content-Length` 得出（续传时补上已有的 `existing`）：
+         * **下载层一直知道这个数字，但早先没有往上报**，于是恢复下载时
+         * `totalBytes` 只能来自列表数据，而列表那次可能拿不到 size（=0），
+         * 卡片就成了「进度条在动、却没有已下载 / 总大小」，正是用户反馈的问题。
+         *
+         * 用 Content-Length 而不是信任列表里的 size：它是这次真实传输的长度，
+         * 文件在 NAS 上被替换过也不会算错。
+         */
+        onTotal: ((Long) -> Unit)? = null
     ): Boolean = withContext(Dispatchers.IO) {
         lastError = null
         lastErrorCode = 0
@@ -617,6 +627,13 @@ class DsmRepository {
                 // 206 = 服务器支持断点续传，追加写；200 = 不支持，整个重来。
                 val append = response.code == 206 && existing > 0
                 var written = if (append) existing else 0L
+                // **总长度先报出去**：Content-Length 是本次响应体的长度，
+                // 续传（206）时它是「剩余部分」，要把已落盘的 existing 补回去才是文件总大小。
+                // 长度不可知（-1）就不报，卡片退回「正在传输」，也不至于给出错误分母。
+                val contentLength = body.contentLength()
+                if (contentLength > 0L) {
+                    onTotal?.invoke(contentLength + written)
+                }
                 try {
                     body.byteStream().use { input ->
                         java.io.FileOutputStream(tmp, append).use { out ->
@@ -1700,7 +1717,7 @@ class DsmRepository {
             // 1.2s → 2.5s → 4s，每次都是新的 pipeline，累计最多约 8 秒。
             // 有结果时完全不走这条路径，正常搜索的耗时不受影响。
             val retryDelays = SYNO_SEARCH_RETRY_DELAYS
-            if (shouldRetrySearch(attempt, collected.isNotEmpty(), keyword.isNotBlank(), isCancelled(), retryDelays)) {
+            if (shouldRetrySearch(attempt, collected.isNotEmpty(), isCancelled(), retryDelays)) {
                 val delayMs = retryDelays[attempt]
                 onDiag(
                     "empty result → retry ${attempt + 1}/${retryDelays.size} after ${delayMs}ms " +
@@ -1954,10 +1971,8 @@ internal fun parseSearchBatch(
     val isDir = item.optBoolean("isdir")
     if (itemPath.isNotBlank() && !seen.add(itemPath)) return@mapNotNull null
     val additional = item.optJSONObject("additional")
-    val size = additional?.optLong("size", 0L)
-        ?: additional?.optJSONObject("size")?.optLong("size", 0L)
-        ?: 0L
-    val mtime = additional?.optJSONObject("time")?.optLong("mtime", 0L) ?: 0L
+    val size = additionalSize(additional)
+    val mtime = additionalMtime(additional)
     // 关键词在客户端再筛一遍：`pattern` 已由 DSM 过滤过一轮，但 `*关键词*`
     // 对大小写 / 特殊字符的处理各固件版本不一致，这里做双保险。
     if (keyword.isNotBlank() && !name.contains(keyword, ignoreCase = true)) {
@@ -1984,24 +1999,109 @@ internal fun parseSearchBatch(
 
 
 /**
+ * `additional.size` 的取值。
+ *
+ * DSM 在不同固件 / 不同 API 上把它返回成三种形态，必须都兼容：
+ * - 数字：`"size": 12345`
+ * - 对象：`"size": {"size": 12345, "num_dir_children": 3}`
+ * - 字符串：`"size": "12345"`
+ *
+ * 早先只写了「直接数字」和「对象里再取 size」两支，缺字符串形态；
+ * 一旦固件返回字符串，`optLong` 对 JSONObject 取不到值，尺寸就被静默当成 0。
+ */
+internal fun additionalSize(additional: org.json.JSONObject?): Long {
+    if (additional == null) return 0L
+    if (additional.has("size")) {
+        val raw = additional.opt("size")
+        if (raw is Number) return raw.toLong()
+        if (raw is String) return raw.toLongOrNull() ?: 0L
+        if (raw is org.json.JSONObject) {
+            // 对象形态里字段名也叫 size；个别固件用 total_size。
+            val inner = raw.opt("size")
+            if (inner is Number) return inner.toLong()
+            if (inner is String) return inner.toLongOrNull() ?: 0L
+            val total = raw.opt("total_size")
+            if (total is Number) return total.toLong()
+            if (total is String) return total.toLongOrNull() ?: 0L
+        }
+    }
+    return 0L
+}
+
+/**
+ * `additional.time` 的取值，返回**秒级**时间戳（0 表示没有）。
+ *
+ * 这是「搜到的文件不显示时间」的根因：早先只认对象形态
+ * `{"time":{"mtime":...}}`，而 DSM 的 Search 接口在部分固件 / 部分条目上
+ * 直接返回数字或字符串，`optJSONObject("time")` 取不到 → mtime=0 →
+ * `formatStamp` 返回空串，行内就只剩文件夹名。
+ *
+ * 兼容四种形态：
+ * - 数字：`"time": 1696000000`（多数固件的实际形态）
+ * - 对象：`"time": {"mtime": 1696000000, "crtime": ...}`
+ * - 字符串数字：`"time": "1696000000"`
+ * - 字符串日期：`"time": "2025/09/29 07:23:09"`
+ *
+ * 对象形态下依次尝试 mtime / crtime / atime：目录常常只给 crtime，
+ * 而用户关心的是「什么时候动的」，所以 mtime 优先、缺席时退到其余字段。
+ */
+internal fun additionalMtime(additional: org.json.JSONObject?): Long {
+    if (additional == null || !additional.has("time")) return 0L
+    return when (val raw = additional.opt("time")) {
+        is Number -> raw.toLong()
+        is String -> raw.toLongOrNull() ?: parseDateSeconds(raw)
+        is org.json.JSONObject -> {
+            for (key in listOf("mtime", "crtime", "atime")) {
+                val v = raw.opt(key)
+                if (v is Number && v.toLong() > 0L) return v.toLong()
+                if (v is String) v.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
+            }
+            0L
+        }
+        else -> 0L
+    }
+}
+
+/** `2025/09/29 07:23:09` 这类字符串日期 → 秒级时间戳；解析不了就返回 0。 */
+private fun parseDateSeconds(text: String): Long {
+    val trimmed = text.trim()
+    if (trimmed.isBlank()) return 0L
+    // DSM 固定用 `yyyy/MM/dd HH:mm:ss`（不是 ISO 的 T 分隔）。
+    val fmt = java.text.SimpleDateFormat("yyyy/MM/dd HH:mm:ss", java.util.Locale.US)
+    val date = runCatching { fmt.parse(trimmed) }.getOrNull() ?: return 0L
+    return date.time / 1000
+}
+
+/**
  * 「0 条后退避重试」的三段间隔（毫秒），递增。
  *
- * DSM 的搜索任务是串行队列：刚 stop 掉上一次就 start，新任务会返回空表
- * （真机实测同一 pattern 连续 6 次，成功率仅 50%）。三段退避后实测 8/8 命中。
+ * DSM 的搜索任务是串行队列：刚 stop 掉上一次就 start，新任务会返回空表。
+ * 失败时是**秒回空表**（实测 elapsed 397~482ms），说明 NAS 不是「还在扫」，
+ * 而是任务没排进去——重试只需要给上一次任务退出的时间，不需要等它扫完。
+ *
+ * 所以间隔取 0.8 / 1.6 / 2.6 秒（累计 5 秒），比早先的 1.2/2.5/4（累计 7.7 秒）
+ * 短一截：纯后缀筛选（以前不重试）现在也会走这条路径，等太久反而像卡死。
+ * 三段递增仍保留，因为「任务还没退干净」的窗口不是一个固定值。
  */
-internal val SYNO_SEARCH_RETRY_DELAYS = longArrayOf(1200L, 2500L, 4000L)
+internal val SYNO_SEARCH_RETRY_DELAYS = longArrayOf(800L, 1600L, 2600L)
 
 /**
  * 这次 0 条是否应该退避重试。
  *
- * 只在「有关键词 + 一条都没拿到 + 用户没取消 + 还没退避到上限」时重试：
- * - 没有关键词（纯后缀筛选）失败更像真的没有这类文件，重试意义不大；
- * - 已经退避三次仍为空，接受「确实没有」的结论，避免无限重试把界面卡死。
+ * DSM 的 `SYNO.FileStation.Search` 是**串行任务队列**：上一次任务的 stop 还没真正
+ * 退出就 start，新任务会直接判空（实测同一 pattern 连续 6 次、成功率约 50%，
+ * 失败时一律「任务秒建秒完、raw=0」）。这与关键词无关——纯后缀筛选
+ * （`*.mp4` 这种）走的是同一套 start/list，同样会被判空。
+ *
+ * 早先这里要求 `hasKeyword`，于是**纯后缀筛选失败后一次都不重试**，
+ * 用户看到的就是「选个后缀搜出来 0 个，再搜一次又有了」。
+ *
+ * 只在「一条结果都没拿到 + 用户没取消 + 还没退避到上限」时重试；
+ * 退避到上限仍为空就接受「确实没有」，避免无限重试把界面卡死。
  */
 internal fun shouldRetrySearch(
     attempt: Int,
     hasResult: Boolean,
-    hasKeyword: Boolean,
     cancelled: Boolean,
     delays: LongArray = SYNO_SEARCH_RETRY_DELAYS
-): Boolean = !hasResult && hasKeyword && !cancelled && attempt < delays.size
+): Boolean = !hasResult && !cancelled && attempt < delays.size

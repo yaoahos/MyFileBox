@@ -743,10 +743,6 @@ internal fun AppViewModel.openImageIntent(file: FileEntry, app: String, galleryU
             }
         }
         runCatching {
-            android.util.Log.i(
-                "MFB-OPEN",
-                "img open app=${app.ifBlank { "chooser" }} media=${galleryUri != null}"
-            )
             if (app.isNotBlank() && hasHandler(intent)) {
                 runCatching { context.grantUriPermission(app, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                 context.startActivity(intent)
@@ -1173,18 +1169,13 @@ internal fun AppViewModel.resolveOpenApps(file: FileEntry): List<OpenApp> {
         val merged = LinkedHashMap<String, OpenApp>()
         strictFound.forEach { merged[it.pkg] = it }
         looseFound.forEach { merged.putIfAbsent(it.pkg, it) }
-        android.util.Log.d(
-            "MFB-OPEN",
-            "resolve ${file.name} kind=${file.kind} mime=$mime targets=$targets generic=$generic " +
-                "strict=${strictFound.map { it.pkg }} loose=${looseFound.map { it.pkg }}"
-        )
+
         val found = merged.values.toList()
         if (found.isNotEmpty()) return found
         // ③ 兜底才查分享入口：只有「打开」类应用一个都没有时，才把只注册 SEND 的 App 列出来。
         // 分享类 App（浏览器 / 聊天工具）虽然能选中，但多半没有可导出的 View 入口，选了也打不开。
         val sendIntents = targets.map { Intent(Intent.ACTION_SEND).setType(it) }
         val sendFound = collectOpenApps(pm, sendIntents, targets, generic, browsers)
-        android.util.Log.d("MFB-OPEN", "resolve ${file.name} sendFound=${sendFound.map { it.pkg }}")
         return sendFound
     }
 
@@ -1220,13 +1211,11 @@ internal fun AppViewModel.collectOpenApps(
                 @Suppress("DEPRECATION")
                 pm.queryIntentActivities(probe, android.content.pm.PackageManager.GET_RESOLVED_FILTER)
             }.getOrDefault(emptyList())
-            android.util.Log.d("MFB-OPEN", "probe [${probe.type}|${probe.data}] -> ${resolved.size}: ${resolved.map { it.activityInfo?.packageName }}")
             resolved.forEach { info ->
                 val activity = info.activityInfo ?: return@forEach
                 val pkg = activity.packageName ?: return@forEach
                 if (pkg == self) return@forEach
                 if (isBrowserPackage(pkg, browsers)) {
-                    android.util.Log.d("MFB-OPEN", "  drop browser $pkg")
                     return@forEach
                 }
                 val filter = info.filter
@@ -1235,28 +1224,23 @@ internal fun AppViewModel.collectOpenApps(
                 }.getOrNull()
                 val level = declaredTypeLevel(declared, targets, generic, filterMissing = filter == null)
                 if (level == 0) {
-                    android.util.Log.d("MFB-OPEN", "  drop $pkg types=$declared")
                     return@forEach
                 }
                 val label = runCatching {
                     pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
                 }.getOrDefault(pkg)
                 if (isCloudStorageApp(pkg, label)) {
-                    android.util.Log.d("MFB-OPEN", "  drop cloud $pkg($label)")
                     return@forEach
                 }
                 if (isNonViewerPackage(pkg)) {
-                    android.util.Log.d("MFB-OPEN", "  drop non-viewer $pkg($label)")
                     return@forEach
                 }
                 // 远程桌面 / 远程控制客户端会声明「任意文件」收件（把文件当待传附件），
                 // 但它们不是查看器：真机上 Parallels Client 就出现在 apk 的打开方式里。
                 if (isRemoteDesktopApp(pkg, label)) {
-                    android.util.Log.d("MFB-OPEN", "  drop remote-desktop $pkg($label)")
                     return@forEach
                 }
                 if (isNonViewerActivity(activity.name)) {
-                    android.util.Log.d("MFB-OPEN", "  drop entry $pkg/${activity.name}")
                     return@forEach
                 }
                 // 同一个包可能被多个 probe 命中：以更高的声明级别为准。
@@ -1488,10 +1472,8 @@ internal fun AppViewModel.openLocalIntent(file: FileEntry, app: String = "") {
                 // 能把带数据的原 Intent 送达目标页；只写 setPackage 时偶发退化成
                 // 「打开应用首页、丢掉数据」，表现就是进了播放器却不自动播。
                 resolveActivityComponent(app, intent)?.let { intent.component = it }
-                android.util.Log.i("MFB-OPEN", "launch $app type=${intent.type} component=${intent.component?.flattenToShortString()}")
                 runCatching { context.startActivity(intent) }
                     .onFailure { e ->
-                        android.util.Log.w("MFB-OPEN", "start $app failed: ${e.javaClass.simpleName} ${e.message}")
                         throw e
                     }
             } else {
@@ -1537,7 +1519,14 @@ internal fun AppViewModel.mimeFromName(name: String): String {
             "apk" -> "application/vnd.android.package-archive"
             // 这几类系统的扩展名表里常常查不到，但用户手上一点不少。
             "txt" -> "text/plain"; "log" -> "text/plain"; "ini" -> "text/plain"
-            "conf" -> "text/plain"; "md" -> "text/markdown"; "markdown" -> "text/markdown"
+            "conf" -> "text/plain"
+            // **.md 用 text/plain，不用 text/markdown。**
+            //
+            // text/markdown 在 Android 上几乎没有应用声明接收：主流文本编辑器、
+            // Markdown 阅读器普遍只认 text/plain。用规范的 text/markdown 反而
+            // 让「没有能打开 .md 的应用」（用户反馈）。.md 本质就是纯文本，
+            // 用 text/plain 能列出编辑器/阅读器，可选项最多。
+            "md" -> "text/plain"; "markdown" -> "text/plain"
             "json" -> "application/json"; "xml" -> "application/xml"
             "csv" -> "text/csv"; "html" -> "text/html"; "htm" -> "text/html"
             "7z" -> "application/x-7z-compressed"; "rar" -> "application/x-rar-compressed"

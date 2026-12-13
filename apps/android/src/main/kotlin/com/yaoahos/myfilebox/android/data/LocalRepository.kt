@@ -1837,6 +1837,11 @@ class LocalRepository(private val context: Context) {
                 "pdf" -> "application/pdf"
                 "apk" -> "application/vnd.android.package-archive"
                 "zip" -> "application/zip"
+                // **.md 归到纯文本**：与 AppViewModelOpen.mimeFromName 的口径保持一致。
+                // 这里不补的话，MimeTypeMap 对 md 返回 null，.md 在列表里会被当成
+                // application/octet-stream（未知类型），与「打开方式」用的 MIME 脱节，
+                // 同一个文件在两处读成两种类型。
+                "md", "markdown" -> "text/plain"
                 else -> null
             }
             if (known != null) return known

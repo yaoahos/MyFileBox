@@ -33,6 +33,20 @@ internal fun resolvePageMotion(
     val previous = stack.current
     val fromTab = tabKeyOf(previous)
     val toTab = tabKeyOf(key)
+    // **从系统页（设置 / 关于 / 主题 / 备份同步）退回底栏首页：方向必须是固定的返回。**
+    //
+    // 设置页可以从底栏首页、文件夹页、搜索 / 回收站 / 传输页等多处进入；进入时
+    // pageKeyOf 把系统页排在最高优先级，但**下层状态并没清掉**。退出时目标页 key
+    // 由当时的 state 决定：若之前切过底栏（stack.reset 只留当前栏）或走过跳转链
+    // （replaceChain 重建过栈），目标首页 key 可能已不在栈里，于是 stack.update 判成
+    // Forward（从右进）；目标仍在栈里时判成 Back（从左进）——这就是「从设置退出，
+    // 首页有时从左边、有时从右边出来」。
+    // 系统页是覆盖在底栏之上的一层，退出语义恒为「回到下层」，一律 Back，
+    // 并把栈收敛到目标底栏页单元素，让下一次进入的方向也有确定基准。
+    if (previous != null && previous != key && isSystemPageKey(previous) && toTab != null) {
+        stack.reset(key)
+        return PageMotionKind.Back
+    }
     if (previous != null && previous != key && fromTab != null && toTab != null) {
         stack.reset(key)
         return PageMotionKind.Tab(toRight = toTab.ordinal > fromTab.ordinal)
@@ -40,6 +54,15 @@ internal fun resolvePageMotion(
     stack.update(key)
     return if (stack.pop) PageMotionKind.Back else PageMotionKind.Forward
 }
+
+/**
+ * 覆盖在底栏之上的系统页：退出它们一律是「回到下层」。
+ *
+ * 这里的字面量与 `pageKeyOf` 里各系统页分支的返回值一致（常量定义在 PageHost.kt
+ * 且为文件私有，这里不引用以保持两个文件解耦；要改 key 时两处必须一起改）。
+ */
+private fun isSystemPageKey(key: String): Boolean =
+    key == "settings" || key == "appearance" || key == "about" || key == "backupSync"
 
 /** 底栏页面的 key 里取底栏；不是底栏页返回 null。 */
 private fun tabKeyOf(key: String?): TabKey? {

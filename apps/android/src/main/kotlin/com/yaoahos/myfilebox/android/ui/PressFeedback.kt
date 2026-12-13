@@ -1,5 +1,20 @@
 package com.yaoahos.myfilebox.android.ui
 
+import kotlin.math.abs
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.runtime.SideEffect
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -11,6 +26,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -59,6 +75,12 @@ object PressFeedback {
     /** 轻点兜底：亮多久（不含淡出）。180ms 刚好能看清一次闪动。 */
     const val TAP_MS = 180L
 
+    /**
+     * 判定「这是一次长按」的下限。超过它的按压在抬手时**不补兜底光**，
+     * 让淡片立刻开始淡出。取值对齐 Compose 的长按阈值（ViewConfiguration 默认 400ms）。
+     */
+    const val LONG_PRESS_THRESHOLD_MS = 400L
+
     /** 会立刻跳页的点击，等一次按压淡片亮起再执行动作。 */
     const val ACTION_DELAY_MS = 120L
 
@@ -82,11 +104,31 @@ fun MutableInteractionSource.collectPressedWithTap(): State<Boolean> {
     val pressed by collectIsPressedAsState()
     var tapped by remember { mutableStateOf(false) }
     LaunchedEffect(this) {
+        // 记录按下时刻，用来区分「轻点」和「长按结束」。
+        var pressStartedAt = 0L
         interactions.collect { interaction ->
-            if (interaction is PressInteraction.Release) {
-                tapped = true
-                delay(PressFeedback.TAP_MS)
-                tapped = false
+            when (interaction) {
+                is PressInteraction.Press -> pressStartedAt = System.currentTimeMillis()
+                is PressInteraction.Release -> {
+                    // **只有短按才补一段「亮着」的兜底光。**
+                    //
+                    // 轻点时按下与抬起常落在同一帧，isPressed 可能一次都不为真，
+                    // 磁贴完全不亮（用户反馈「点了没反应」）。所以抬手后额外点亮一段。
+                    //
+                    // 但长按结束时也走 Release：早先无条件兜底 180ms，
+                    // 于是手指松开后磁贴还要再亮近 0.2 秒才开始淡出，
+                    // 读起来就是「长按的亮片消失很慢」。这里按持续时长区分：
+                    // 超过长按阈值就视为长按，不补兜底光，抬手即淡出。
+                    val heldMs = if (pressStartedAt > 0L) {
+                        System.currentTimeMillis() - pressStartedAt
+                    } else 0L
+                    if (heldMs < PressFeedback.LONG_PRESS_THRESHOLD_MS) {
+                        tapped = true
+                        delay(PressFeedback.TAP_MS)
+                        tapped = false
+                    }
+                }
+                else -> Unit
             }
         }
     }
@@ -162,32 +204,201 @@ fun Modifier.pressFeedback(
     interactionSource: MutableInteractionSource,
     enabled: Boolean = true,
     overrideColor: Color? = null,
+    /**
+     * 按压淡片的圆角。默认 [GlassPressRadius]。
+     *
+     * **必须跟着宿主形状走**：淡片按自己的圆角路径填充，圆角比卡片小时
+     * 四角会留出一弯没盖住的白弧；比卡片大时又会溢出轮廓。
+     */
+    radius: Dp = GLASS_PRESS_RADIUS,
+    /**
+     * 淡片相对卡片边缘的内缩量。**默认 0dp：让淡片与描边重叠。**
+     *
+     * 曾按 MyPurePlayer 的做法内缩 1dp，理由是「避开卡片描边、不把白边染淡」。
+     * 但用户明确要求**保持与描边重叠**（2026-12-13）：内缩后淡片与卡片边界之间
+     * 会留出一圈没被高亮的缝，看起来像「高亮没铺满整行」；重叠之后整行是完整的一块，
+     * 描边被同色覆盖反而是预期的「整行按下去了」。
+     *
+     * 保留这个参数是为了个别确实需要留白的位置（如自带外框的控件）仍能调。
+     */
+    inset: Dp = 0.dp,
+    /**
+     * 强制点亮（不受手指是否按着影响）。
+     *
+     * 给**拖拽排序中被拖起的那一行**用：手指长按后进入拖动，此时按压事件已经结束，
+     * 淡片会立刻淡出——用户看到的是「拖起来的那一行没有高亮」，与周围被让位的行
+     * 形成两套视觉。拖动期间保持 [forceLit] = true，那一行就一直是「被拿着」的样子。
+     */
+    forceLit: Boolean = false,
+    /**
+     * 是否把高亮交给外层设置卡片绘制。默认跟随环境：
+     * 在 [SettingsSection] 的卡片里就用卡片画（整行高亮才能贴到卡片两侧与圆角）。
+     *
+     * **行内的小控件必须传 `false`。** 例如「默认启动页」分段控件的每一格：
+     * 它只有几十 dp 宽，按下去亮起的应该是**这一格自己的圆角小片**；
+     * 交给卡片画就变成整行宽的一条 19dp 大块，把旁边两个选项一起盖住——
+     * 用户反馈的「默认启动页的亮片搞错了，应该是选项的亮片」就是它。
+     */
+    useCardHighlight: Boolean = true,
     pressedScale: Float = PressFeedback.PRESSED_SCALE
 ): Modifier = composed {
-    val pressed by interactionSource.collectPressedWithTap()
+    val pressedNow by interactionSource.collectPressedWithTap()
+    val pressed = forceLit || pressedNow
     val level = pressLevel(pressed, enabled)
-    val fill = overrideColor ?: LocalContentColor.current
+    // 若外层是设置卡片，高亮改由**卡片**绘制：
+    // 行自己画的范围永远等于行本身，贴不到卡片两侧，也决定不了最外行的圆角。
+    val inSettingsCard = LocalSettingsCardPress.current
+    val cardPress = if (useCardHighlight) inSettingsCard else null
+    val levelStateForCard = rememberUpdatedState(level)
+    val enabledForCard = rememberUpdatedState(enabled)
+    // 本行相对卡片的矩形。**由本行自己测量并保存**，不写进共享状态——
+    // onGloballyPositioned 对每行都会触发，谁最后布局谁就把共享值覆盖掉，
+    // 高亮会画到末行去。只有在「本行确实按下 / 被拖起」时才把矩形提交给卡片。
+    var ownTop by remember { mutableFloatStateOf(0f) }
+    var ownBottom by remember { mutableFloatStateOf(0f) }
+    // 本行的身份标记：只有「开启高亮的那一行」才有权关闭它。
+    // 用对象引用而不是坐标比对——坐标在首帧之前是 0（尚未布局），
+    // 拿它比对会让收尾失败、高亮卡住不消失。
+    val holder = remember { Any() }
+    val measuring = if (cardPress != null) {
+        Modifier.onGloballyPositioned { coords ->
+            ownTop = coords.positionInWindow().y - cardPress.cardTopInWindow
+            ownBottom = ownTop + coords.size.height.toFloat()
+        }
+    } else Modifier
+    if (cardPress != null) {
+        SideEffect {
+            val lit = enabledForCard.value && levelStateForCard.value > 0.001f
+            if (lit) {
+                cardPress.rowTop = ownTop
+                cardPress.rowBottom = ownBottom
+                cardPress.level = levelStateForCard.value
+                cardPress.holder = holder
+                cardPress.active = true
+            } else if (cardPress.active && cardPress.holder === holder) {
+                // 只由「当前高亮的那一行」负责收尾：别的行的 SideEffect 也在跑，
+                // 不加这层判断就会被它们把正在淡出的高亮提前关掉。
+                cardPress.active = false
+            }
+        }
+    }
+    // **高亮归属从「卡片」切到「本行自己」时，清掉卡片上残留的亮片。**
+    //
+    // 可拖拽行被拖起的瞬间 useCardHighlight 由 true 变 false（亮片改由本行画，
+    // 才能跟着 graphicsLayer.translationY 走）。切换后上面的 SideEffect 因
+    // cardPress == null 不再执行，若此刻卡片上正亮着本行此前提交的高亮，
+    // 就没有任何代码去关它——卡片层会一直在旧位置画着一块不动的亮片，
+    // 与跟手的那块叠加，正是「亮片到下层固定了」。
+    // DisposableEffect 的 key 是 cardPress：切换那一刻会 dispose 上一次的块，
+    // 在闭包里用旧 cardPress 判断 holder 身份，只清本行提交的那一块。
+    DisposableEffect(cardPress) {
+        onDispose {
+            if (cardPress != null && cardPress.active && cardPress.holder === holder) {
+                cardPress.active = false
+            }
+        }
+    }
+    val fill = overrideColor ?: pressFill()
+    // **拖拽抬起的那一行不缩放。**
+    //
+    // forceLit 时 pressed 恒为 true，若照常缩到 0.985，行自绘的亮片也跟着缩小：
+    // 卡片宽约 360dp 时两侧各少 2.7dp，正是用户说的「拖拽时亮片左右覆盖不全」。
+    // 拖动的行已经靠 translationY + 阴影表达「拿起来了」，不需要再靠缩放表达按压。
+    val scaled = enabled && pressed && !forceLit
     val scale by animateFloatAsState(
-        targetValue = if (enabled && pressed) pressedScale else 1f,
+        targetValue = if (scaled) pressedScale else 1f,
         animationSpec = tween(
-            durationMillis = if (enabled && pressed) PressFeedback.RISE_MS else PressFeedback.FALL_MS,
+            durationMillis = if (scaled) PressFeedback.RISE_MS else PressFeedback.FALL_MS,
             easing = MotionTokens.Easing
         ),
         label = "press-scale"
     )
+    // 见下方 drawWithCache 里的说明：绘制回调只能读 State，不能捕获 Float。
+    val levelState = rememberUpdatedState(level)
+    val fillState = rememberUpdatedState(fill)
     this
+        .then(measuring)
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
         }
-        .drawBehind {
-            if (level <= 0.001f) return@drawBehind
-            // 淡片强度 0.10：足够看清，又不会在浅色主题下显得脏。
-            // 用内容色（onSurface 系）而不是主色——图标本身就常是主色系，
-            // 压上去会读不出变化。
-            drawRect(color = fill.copy(alpha = 0.10f * level))
+        // **按圆角路径直接填色，不建图层、不 clip。**
+        //
+        // 早先用 drawBehind + drawRect：那是一块**矩形**，压在圆角卡片上时
+        // 四角会露出直角（用户截图里「圆角里套了个方框」）。用 clip 修又会
+        // 为每一行建一个离屏图层，图层边界仍是方的，浅色主题下依然能看到直角边
+        // —— 这正是 MyPurePlayer 踩过并写在 GlassPress 注释里的坑。
+        // 正确做法是 createOutline + drawPath：边界永远跟着圆角走，开销也更低。
+        .drawWithCache {
+            // **在设置卡片里由卡片绘制，行自己不画**：两边都画会叠加成两倍亮度，
+            // 而且行自己那块永远贴不到卡片两侧（这正是用户反馈的缝的来源）。
+            if (!enabled || cardPress != null) return@drawWithCache onDrawBehind {}
+            // **level 必须用 State 读，不能捕获普通 Float。**
+            //
+            // `level` 是 animateFloatAsState 返回的值，它在组合之间变化；
+            // 而 drawWithCache 的 onDrawBehind 只会随缓存失效重新执行，
+            // 直接捕获 Float 会把「创建那一刻的值」（通常是 0）固化进绘制回调，
+            // 结果是**淡片永远不显示**——即便逻辑上 pressed 已经为 true。
+            // rememberUpdatedState 让回调每次读到的都是最新值（State 在组合期就已创建好）。
+            val insetPx = inset.toPx()
+            val w = (size.width - insetPx * 2f).coerceAtLeast(0f)
+            val h = (size.height - insetPx * 2f).coerceAtLeast(0f)
+            val outline = RoundedCornerShape(radius).createOutline(Size(w, h), layoutDirection, this)
+            val path = Path().apply {
+                addOutline(outline)
+                translate(Offset(insetPx, insetPx))
+            }
+            // drawBehind 的绘制范围**不会**超出本节点边界。节点尺寸就是卡片内区，
+            // 所以淡片最多铺到卡片内区边缘，描边本身仍会露出来一圈。
+            // 视觉上这就是「淡片与描边之间还有缝」——即便 inset 已经是 0。
+            onDrawBehind {
+                val lv = levelState.value
+                if (lv <= 0.001f) return@onDrawBehind
+                val c = fillState.value
+                drawPath(path, c.copy(alpha = c.alpha * lv))
+            }
         }
 }
+
+/**
+ * 按压淡片的圆角。与设置卡片 19dp 相差 5dp，贴在内侧读作同一族。
+ * 与 MyPurePlayer 的 `GlassPress.radius = 14.dp` 同口径（卡片 20dp / 淡片 14dp）。
+ */
+val GLASS_PRESS_RADIUS: Dp = 14.dp
+
+/**
+ * 按压淡片颜色。**口径完全取自 MyPurePlayer 的 `glassPressFill`**：
+ * 亮色主题用主色 20%，深色主题用白色 12%。
+ *
+ * 为什么不继续用 onSurface 10%：10% 压在同样是淡色的卡片上只差 2~3/255，
+ * 手指按下去几乎看不出变化（MyPurePlayer 的真机反馈就是「点击时没有按压提示」）。
+ * 20% 主色既能读出一块明确的色片，又不会把文字盖住；深色下必须换成白色，
+ * 否则主色（多为深蓝）压在深底上等于没画。
+ */
+@Composable
+fun pressFill(): Color {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    return if (dark) Color.White.copy(alpha = PRESS_FILL_ALPHA_DARK)
+    else MaterialTheme.colorScheme.primary.copy(alpha = PRESS_FILL_ALPHA_LIGHT)
+}
+
+/** 亮色主题下按压淡片的强度。与 MyPurePlayer 的 `glassPressFill` 一致（主色 20%）。 */
+const val PRESS_FILL_ALPHA_LIGHT = 0.20f
+
+/** 深色主题下按压淡片的强度（白色 12%）。深底上主色压不出变化，必须换白。 */
+const val PRESS_FILL_ALPHA_DARK = 0.12f
+
+/**
+ * 长按之后「吃掉那次 click」的时限（毫秒）。
+ *
+ * 取值理由：长按被识别后，抬起产生的 click 与长按判定几乎同一时刻（几十毫秒内）；
+ * 而用户紧接着的下一次真实点按，人手最快也要 150ms 以上。取 300ms 足够吃掉
+ * 长按尾巴的 click，又不会误伤正常点按。
+ *
+ * 早先用一次性布尔标记，长按（在真机上不派发 click）会让标记永久挂着，
+ * 把下一次真正的点按吞掉——「长按后第一次点按没反应、第二次才生效」。
+ */
+const val LONG_PRESS_CLICK_GUARD_MS = 300L
 
 /** 标准按压 + 点击：给自定义点击行用（含轻点兜底的缩放）。 */
 @Composable
@@ -203,18 +414,22 @@ fun Modifier.pressClickable(onClick: () -> Unit): Modifier {
 /**
  * 长按点击：替代裸的 `Modifier.combinedClickable`。
  *
- * 参数与 `combinedClickable` 一一对应，调用方原有的 interactionSource（按压缩放）
- * 与 indication（水波纹）行为不变。
+ * **默认不画系统波纹**（`indication = null`）。原因与 MyPurePlayer 的
+ * `glassPressable` 完全一致：M3 的 ripple 是按**矩形**铺满点击区的填充，
+ * 整行可点的设置行横跨圆角卡片，按下去就是一块直角亮斑，压在圆角上「一眼就是错的」；
+ * 部分 ROM 还会给可点节点补一圈直角焦点框。
  *
- * 名字保留 `haptic` 前缀只是为了让既有调用点不用改动——**它不再有任何震动**，
- * 长按与点击一样只走视觉（按压淡片 + 水波纹）。需要震动时请重新评估：按项目口径，
- * 只有错误提示类场景才值得震动。
+ * 按压反馈改由 [pressFeedback] 按圆角路径自绘。需要波纹的少数场景仍可显式传入
+ * `indication` 覆盖默认值。
+ *
+ * 名字保留 `haptic` 前缀只是为了让既有调用点不用改动——**它没有任何震动**，
+ * 项目口径是只有错误提示才值得震动。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Modifier.hapticCombinedClickable(
     interactionSource: MutableInteractionSource? = null,
-    indication: Indication? = LocalIndication.current,
+    indication: Indication? = null,
     enabled: Boolean = true,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null
@@ -231,11 +446,16 @@ fun Modifier.hapticCombinedClickable(
     )
 }
 
-/** 只有点击的场景（工具栏按钮、菜单项）。 */
+/**
+ * 只有点击的场景（工具栏按钮、设置行、分类磁贴）。
+ *
+ * 与 [hapticCombinedClickable] 一样**默认不画系统波纹**，按压反馈交给 [pressFeedback]
+ * 按圆角自绘：系统波纹是矩形，压在圆角卡片/磁贴上会在四角露出直角。
+ */
 @Composable
 fun Modifier.hapticClickable(
     interactionSource: MutableInteractionSource? = null,
-    indication: Indication? = LocalIndication.current,
+    indication: Indication? = null,
     enabled: Boolean = true,
     onClick: () -> Unit
 ): Modifier = composed {

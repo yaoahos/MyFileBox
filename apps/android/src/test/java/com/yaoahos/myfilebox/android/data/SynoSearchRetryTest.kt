@@ -19,40 +19,44 @@ import org.junit.Test
  */
 class SynoSearchRetryTest {
 
-    private val delays = longArrayOf(1200L, 2500L, 4000L)
+    // 直接引用生产常量：早先这里复制了一份字面量，改生产值时测试不会跟着变，
+    // 等于没锁住任何东西。
+    private val delays = SYNO_SEARCH_RETRY_DELAYS
 
     @Test
     fun `拿到结果就不再重试`() {
-        assertFalse(shouldRetrySearch(attempt = 0, hasResult = true, hasKeyword = true, cancelled = false, delays = delays))
+        assertFalse(shouldRetrySearch(attempt = 0, hasResult = true, cancelled = false, delays = delays))
     }
 
     @Test
-    fun `没关键词时不重试`() {
-        // 只按后缀搜（`*.mp4`）失败，重试意义不大：那更像真的没有这类文件。
-        assertFalse(shouldRetrySearch(attempt = 0, hasResult = false, hasKeyword = false, cancelled = false, delays = delays))
+    fun `纯后缀筛选失败同样要重试`() {
+        // 这是曾经的缺陷：判据要求「有关键词」才重试，于是 `*.mp4` 这种纯后缀筛选
+        // 一次都不重试，用户看到「选个后缀搜出 0 个，再搜一次又有了」。
+        // 纯后缀走的是同一套 start/list，同样会被串行任务队列判空。
+        assertTrue(shouldRetrySearch(attempt = 0, hasResult = false, cancelled = false, delays = delays))
     }
 
     @Test
     fun `用户取消后不重试`() {
-        assertFalse(shouldRetrySearch(attempt = 0, hasResult = false, hasKeyword = true, cancelled = true, delays = delays))
+        assertFalse(shouldRetrySearch(attempt = 0, hasResult = false, cancelled = true, delays = delays))
     }
 
     @Test
     fun `前三次退回都会重试，第四次停止`() {
-        assertTrue(shouldRetrySearch(attempt = 0, hasResult = false, hasKeyword = true, cancelled = false, delays = delays))
-        assertTrue(shouldRetrySearch(attempt = 1, hasResult = false, hasKeyword = true, cancelled = false, delays = delays))
-        assertTrue(shouldRetrySearch(attempt = 2, hasResult = false, hasKeyword = true, cancelled = false, delays = delays))
+        assertTrue(shouldRetrySearch(attempt = 0, hasResult = false, cancelled = false, delays = delays))
+        assertTrue(shouldRetrySearch(attempt = 1, hasResult = false, cancelled = false, delays = delays))
+        assertTrue(shouldRetrySearch(attempt = 2, hasResult = false, cancelled = false, delays = delays))
         // 已经退避三次仍为空，接受「确实没有」这个结论，避免无限重试把界面卡死。
-        assertFalse(shouldRetrySearch(attempt = 3, hasResult = false, hasKeyword = true, cancelled = false, delays = delays))
+        assertFalse(shouldRetrySearch(attempt = 3, hasResult = false, cancelled = false, delays = delays))
     }
 
     @Test
-    fun `退避间隔递增，累计约 8 秒`() {
-        assertEquals(1200L, delays[0])
-        assertEquals(2500L, delays[1])
-        assertEquals(4000L, delays[2])
+    fun `退避间隔递增，累计不超过 6 秒`() {
+        assertEquals(3, delays.size)
         assertTrue(delays[1] > delays[0])
         assertTrue(delays[2] > delays[1])
-        assertEquals(7700L, delays.sum())
+        // 累计不超过 6 秒：纯后缀筛选也会走重试（以前不重试），
+        // 等太久会让「确实没有结果」看起来像卡死。
+        assertTrue(delays.sum() <= 6000L)
     }
 }

@@ -1,5 +1,6 @@
 package com.yaoahos.myfilebox.android.ui
 
+import com.yaoahos.myfilebox.core.TabKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -74,6 +75,61 @@ class PageNavTest {
         assertEquals(PageMotionKind.Back, resolvePageMotion(stack, mid))
         assertEquals(PageMotionKind.Back, resolvePageMotion(stack, root))
         assertEquals(PageMotionKind.Back, resolvePageMotion(stack, "home/NET"))
+    }
+
+    @Test
+    fun `从设置退出到首页方向恒定为返回`() {
+        // 场景 1：正常进入设置再退出，目标首页 key 还在栈里。
+        val stack1 = PageStack()
+        resolvePageMotion(stack1, "home/LOCAL")
+        resolvePageMotion(stack1, "settings")
+        assertEquals(PageMotionKind.Back, resolvePageMotion(stack1, "home/LOCAL"))
+
+        // 场景 2：进设置前切过底栏（stack.reset 只留当前栏），退出到另一栏首页。
+        // 目标 key 不在栈里，旧逻辑会误判成 Forward（从右进）——用户反馈的
+        // 「从设置退出，首页有时从左边有时从右边」正是这一支。
+        val stack2 = PageStack()
+        resolvePageMotion(stack2, "home/LOCAL")
+        resolvePageMotion(stack2, "home/NET") // 底栏互切 → reset 成 [home/NET]
+        resolvePageMotion(stack2, "settings")
+        assertEquals(PageMotionKind.Back, resolvePageMotion(stack2, "home/NET"))
+        assertEquals(listOf("home/NET"), stack2.keys)
+    }
+
+    @Test
+    fun `从关于主题备份页退出同样恒定为返回`() {
+        for (system in listOf("about", "appearance", "backupSync")) {
+            val stack = PageStack()
+            resolvePageMotion(stack, "home/LOCAL")
+            resolvePageMotion(stack, "settings")
+            resolvePageMotion(stack, system)
+            assertEquals(PageMotionKind.Back, resolvePageMotion(stack, "home/LOCAL"))
+        }
+    }
+
+    @Test
+    fun `退出系统页恢复进入时的底栏而不是异步改过的当前栏`() {
+        val tabs = listOf(TabKey.LOCAL, TabKey.SYNO, TabKey.NET)
+        // 从网络栏进设置，期间自动重连把 tab 改成群晖：退出仍回网络栏。
+        assertEquals(
+            TabKey.NET,
+            tabAfterClosingScreen(Screen.MAIN, TabKey.NET, TabKey.SYNO, tabs)
+        )
+        // 设置 → 关于仍算系统页内部，不改底栏。
+        assertEquals(
+            TabKey.SYNO,
+            tabAfterClosingScreen(Screen.ABOUT, TabKey.NET, TabKey.SYNO, tabs)
+        )
+        // 来源栏后来被隐藏：退回可见的当前栏，不跳到看不到的页面。
+        assertEquals(
+            TabKey.SYNO,
+            tabAfterClosingScreen(Screen.MAIN, TabKey.NET, TabKey.SYNO, listOf(TabKey.SYNO))
+        )
+        // 没有来源记录（老状态）：保持现状。
+        assertEquals(
+            TabKey.LOCAL,
+            tabAfterClosingScreen(Screen.MAIN, null, TabKey.LOCAL, tabs)
+        )
     }
 
     @Test
