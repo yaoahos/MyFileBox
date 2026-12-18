@@ -84,7 +84,6 @@ import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.ui.window.Dialog
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
@@ -107,7 +106,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -373,15 +371,13 @@ internal fun LoginGate(state: MyFileBoxState, vm: AppViewModel) {
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                DialogTextButton(text = "删除", destructive = true, onClick = {
                     confirmDeleteSaved = false
                     vm.deleteSynoConnection()
                     prefillNonce++
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                })
             },
-            dismissButton = {
-                TextButton(onClick = { confirmDeleteSaved = false }) { Text("取消") }
-            }
+            dismissButton = { DialogTextButton(text = "取消", onClick = { confirmDeleteSaved = false }) }
         )
     }
 }

@@ -896,7 +896,16 @@ internal fun AppViewModel.openSearchResult(file: FileEntry) {
             // 返回栈是空的，靠栈判不出这一点（见 SearchState.searchDrillPath）。
             state = state.copy(
                 browser = state.browser?.copy(fromSearchResult = false),
-                search = state.search?.copy(searchDrillPath = state.browser?.location.orEmpty())
+                search = state.search?.copy(searchDrillPath = state.browser?.location.orEmpty()),
+                // 钻进结果目录是一次「进入」：把「底栏首页 → 搜索页 → 目标目录」整条
+                // 页面链交给转场宿主重建页面栈。少了这一步，目标目录若在本轮里访问过
+                // （例如从目录搜东西再点「在文件夹中显示」回到同一目录），会被判成
+                // 返回、从左边滑进来；返回时搜索页的 key 又不在栈里，被误判成前进。
+                pendingPageChain = buildList {
+                    add("home/${tabKeyOfCtx(ctx).name}")
+                    add("search/${ctx.name}")
+                    state.browser?.let { add(browserKeyOf(it)) }
+                }
             )
         } else {
             // 打开文件不切页面（requestOpen 只是发起「用某应用打开」），
@@ -956,8 +965,21 @@ internal fun AppViewModel.openSearchResultFolder(file: FileEntry) {
     )
     state = state.copy(
         browser = state.browser?.copy(fromSearchResult = false),
-        search = state.search?.copy(searchDrillPath = state.browser?.location.orEmpty())
+        search = state.search?.copy(searchDrillPath = state.browser?.location.orEmpty()),
+        // 同 openSearchResult：建立「首页 → 搜索 → 目标目录」页面链，方向才稳定。
+        pendingPageChain = buildList {
+            add("home/${tabKeyOfCtx(ctx).name}")
+            add("search/${ctx.name}")
+            state.browser?.let { add(browserKeyOf(it)) }
+        }
     )
+}
+
+/** FileContext 对应的底栏页 key 名（用于页面链）。 */
+private fun tabKeyOfCtx(ctx: FileContext): TabKey = when (ctx) {
+    FileContext.LOCAL -> TabKey.LOCAL
+    FileContext.SYNO -> TabKey.SYNO
+    FileContext.NET -> TabKey.NET
 }
 
 

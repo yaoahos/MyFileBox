@@ -495,8 +495,13 @@ class DsmRepository {
     }
 
     suspend fun shares(session: Session): List<ShareFolder> = withContext(Dispatchers.IO) {
-        val json = runCatching { api(session, "SYNO.FileStation.List", "2", "list_share") }
-            .getOrNull() ?: return@withContext emptyList()
+        // **失败必须抛出，不能吞成空列表。** 旧实现 `runCatching { api(...) }.getOrNull()
+        // ?: emptyList()` 把超时 / 会话失效 / 通道不可达都变成「成功但没有共享」：
+        // 首页偶发显示「群晖上没有共享文件夹」，下拉刷新仍走同一条被吞的路径，
+        // 既不报错也不触发通道自愈——用户看到的就是「没有共享文件，刷新也加载不出来」。
+        // 成功但确实是空数组（NAS 真没有共享）仍返回 emptyList，由界面区分两种状态。
+        val json = api(session, "SYNO.FileStation.List", "2", "list_share")
+            ?: error("群晖未返回共享文件夹列表")
         val arr = json.optJSONObject("data")?.optJSONArray("shares") ?: JSONArray()
         (0 until arr.length()).mapNotNull { index ->
             val item = arr.optJSONObject(index) ?: return@mapNotNull null
@@ -1050,9 +1055,11 @@ class DsmRepository {
                             name = item.name,
                             originalPath = "$root/${rel.trimStart('/')}",
                             trashPath = item.path,
+                            // #recycle 没有真正的删除时间，DSM 只回 mtime；两者都取它。
                             deletedAt = item.modified,
                             sizeBytes = item.sizeBytes,
-                            isFolder = item.isFolder
+                            isFolder = item.isFolder,
+                            modifiedAt = item.modified
                         )
                         added++
                     }
@@ -1185,24 +1192,24 @@ class DsmRepository {
         }
 
     suspend fun volumes(session: Session): List<Volume> = withContext(Dispatchers.IO) {
-        runCatching {
-            val json = api(session, "SYNO.Core.Storage.Volume", "1", "list") ?: return@runCatching emptyList()
-            val arr = json.optJSONObject("data")?.optJSONArray("volumes") ?: JSONArray()
-            (0 until arr.length()).mapNotNull { index ->
-                val item = arr.optJSONObject(index) ?: return@mapNotNull null
-                val id = item.optString("id").ifBlank { "v${index + 1}" }
-                val total = item.optLong("size", 0L).toDouble() / 1024.0 / 1024.0 / 1024.0
-                val used = item.optLong("used_size", 0L).toDouble() / 1024.0 / 1024.0 / 1024.0
-                Volume(
-                    id = id,
-                    name = item.optString("display_name").ifBlank { "存储空间 ${index + 1}" },
-                    usedTb = used / 1024.0,
-                    totalTb = total / 1024.0,
-                    percent = if (total > 0) ((used / total) * 100).toInt() else 0,
-                    type = item.optString("device_type").ifBlank { item.optString("type") }
-                )
-            }
-        }.getOrDefault(emptyList())
+        // 同 shares：失败抛出，调用方保留旧卷列表并走连接提示；不让一次超时把卷卡片清空。
+        val json = api(session, "SYNO.Core.Storage.Volume", "1", "list")
+            ?: error("群晖未返回存储空间信息")
+        val arr = json.optJSONObject("data")?.optJSONArray("volumes") ?: JSONArray()
+        (0 until arr.length()).mapNotNull { index ->
+            val item = arr.optJSONObject(index) ?: return@mapNotNull null
+            val id = item.optString("id").ifBlank { "v${index + 1}" }
+            val total = item.optLong("size", 0L).toDouble() / 1024.0 / 1024.0 / 1024.0
+            val used = item.optLong("used_size", 0L).toDouble() / 1024.0 / 1024.0 / 1024.0
+            Volume(
+                id = id,
+                name = item.optString("display_name").ifBlank { "存储空间 ${index + 1}" },
+                usedTb = used / 1024.0,
+                totalTb = total / 1024.0,
+                percent = if (total > 0) ((used / total) * 100).toInt() else 0,
+                type = item.optString("device_type").ifBlank { item.optString("type") }
+            )
+        }
     }
 
     private suspend fun api(

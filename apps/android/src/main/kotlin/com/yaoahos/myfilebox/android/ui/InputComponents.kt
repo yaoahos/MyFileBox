@@ -67,7 +67,6 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.RadioButton
@@ -80,7 +79,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -184,13 +182,13 @@ fun PasswordField(
 }
 
 /**
- * 第二行统一小字号；清单 15：日期一行，数量/大小一行（文件夹显示 N 项、文件显示大小）。
- *
- * [grid] 区分两种展示口径（同一份数据，两种场景要求不同）：
- * - 列表（默认）：时间给全 `yyyy/MM/dd HH:mm:ss`，左对齐——列表一行放得下，
- *   而且用户要在一行里看全「哪天几点」；
- * - 宫格：当天只给 `HH:mm:ss`、更早只给 `yyyy/MM/dd`，居中——一格只有 4 列宽，
- *   完整时间会截断；同一天靠时间分、跨天靠日期分，信息不丢。
+ * 元信息行：[grid] 区分两种展示口径（同一份数据，两种场景要求不同）：
+ * - **列表（默认）**：时间与大小/数量**合并在同一行**，形如 `2026/12/17 14:20 · 2.3 MB`。
+ *   用户 2026-12-17：「列表展示时，文件大小也和文件数量一样与时间信息展示在同一行」。
+ *   原来这里是 `Column` 两行（时间一行、大小一行），每行占 12sp 行高，
+ *   列表行因此比预期高出一截；合并后行高只剩一行。
+ * - **宫格**：仍分两行、居中（一格只有 4 列宽，合一行会截断）；
+ *   当天只给 `HH:mm:ss`、更早只给 `yyyy/MM/dd`，同一天靠时间分、跨天靠日期分。
  */
 @Composable
 fun FileMetaLine(
@@ -211,9 +209,26 @@ fun FileMetaLine(
         file.sizeLabel.isNotBlank() -> file.sizeLabel
         else -> ""
     }
+    // 列表：时间 · 大小/数量合并成一行（单行 `Text`，拿不到就不显示分隔点）。
+    if (!grid) {
+        // 分隔符统一走 [META_SEP]（「 · 」，与文件夹行 / 搜索 / 回收站 / 传输同一套），全软件只留一套。
+        val merged = listOf(date, info).filter { it.isNotBlank() }.joinToString(META_SEP)
+        Text(
+            merged,
+            fontSize = fontSize,
+            // 列表不钉死 12sp 行高：文件夹行的元信息用字体默认行高，
+            // 钉死会让文件行比文件夹行矮一截（用户 2026-12-17：「行高也要一样」）。
+            color = MutedText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier
+        )
+        return
+    }
+    // 宫格：保持两行居中（格窄，合并会截断）。
     Column(
         modifier,
-        horizontalAlignment = if (grid) Alignment.CenterHorizontally else Alignment.Start
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
             date,
@@ -222,7 +237,7 @@ fun FileMetaLine(
             color = MutedText,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            textAlign = if (grid) TextAlign.Center else TextAlign.Start
+            textAlign = TextAlign.Center
         )
         if (info.isNotBlank()) {
             Text(
@@ -232,7 +247,7 @@ fun FileMetaLine(
                 color = MutedText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                textAlign = if (grid) TextAlign.Center else TextAlign.Start
+                textAlign = TextAlign.Center
             )
         }
     }

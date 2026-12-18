@@ -119,6 +119,15 @@ private const val RECYCLE_META_SUFFIX = ".meta"
 private const val NO_MEDIA = ".nomedia"
 
 /**
+ * 还原文件夹时最多通知媒体库重新扫描多少个文件。
+ *
+ * `MediaScannerConnection.scanFile` 一次收一个数组，但它会在服务侧逐个排队扫描；
+ * 一个上千文件的大目录还原后一次性塞进去，会把媒体扫描服务排满、拖慢后续相册操作。
+ * 2000 已覆盖绝大多数相片目录，更多的部分交给系统自己的例行扫描兜底。
+ */
+private const val MAX_RESCAN_FILES = 2000
+
+/**
  * 旧版回收站文件名：`<13 位毫秒>_<批次下标>_<原名>`。
  *
  * 只在 meta 丢失时用来把原名和删除时间捞回来。新条目已经换成随机名，不会再走这里。
@@ -894,10 +903,23 @@ class LocalRepository(private val context: Context) {
     fun recycle(
         entries: List<FileEntry>,
         onProgress: ((done: Int, total: Int) -> Unit)? = null
-    ): Int {
+    ): Int = recycleDetailed(entries, onProgress).size
+
+    /**
+     * 移入回收站，返回**确实搬成功**的条目。
+     *
+     * 与 [recycle] 的区别是保留「哪几条成功」这一信息：批量删除里常有几条
+     * 搬不动（正在被其它应用占用、源目录只读）。老接口只返回数量，
+     * 调用方只能判断 `> 0`，于是把没删掉的也算进「已删除 N 项」，
+     * 用户刷新后看到文件还在、再删又报权限错误。
+     */
+    fun recycleDetailed(
+        entries: List<FileEntry>,
+        onProgress: ((done: Int, total: Int) -> Unit)? = null
+    ): List<FileEntry> {
         val dir = recycleDir()
         ensureNoMedia(dir)
-        var moved = 0
+        val moved = ArrayList<FileEntry>(entries.size)
         val total = entries.size
         entries.forEachIndexed { index, entry ->
             val source = File(entry.path)
@@ -908,6 +930,9 @@ class LocalRepository(private val context: Context) {
             val isDir = source.isDirectory
             val size = if (isDir) 0L else source.length()
             val originalPath = source.absolutePath
+            // 移动前先取修改时间：目录被搬进 .trash 后 mtime 会变成删除时刻，
+            // 详情里的「修改时间」必须在搬运前记下（2026-12-17）。
+            val modified = source.lastModified().takeIf { it > 0 } ?: System.currentTimeMillis()
             val id = newRecycleId(dir)
             val target = File(dir, id)
             val ok = runCatching {
@@ -933,8 +958,8 @@ class LocalRepository(private val context: Context) {
                 true
             }.getOrDefault(false)
             if (ok) {
-                writeRecycleMeta(dir, id, originalPath, entry.name, isDir, size)
-                moved++
+                writeRecycleMeta(dir, id, originalPath, entry.name, isDir, size, modifiedAt = modified)
+                moved += entry
             }
             onProgress?.invoke(index + 1, total)
         }
@@ -984,14 +1009,60 @@ class LocalRepository(private val context: Context) {
         val dest = runCatching {
             val parent = target.parentFile ?: error("原目录不可用")
             if (!parent.exists() && !parent.mkdirs()) error("无法创建原目录")
-            val spot = if (target.exists()) uniqueTargetFile(parent, target.name) else target
-            moveRecycleEntry(source, spot)
-            // moveRecycleEntry 在目标已存在时会静默跳过。源还在就说明根本没搬，
-            // 不能因为「目标路径上有文件」就报成功——那等于告诉用户已还原，实际没动。
-            if (source.exists()) error("目标位置已有同名文件")
-            spot
+            if (source.isDirectory && target.isDirectory) {
+                // **同名目录已存在（如 Download / DCIM 这类系统文件夹被系统重建）：逐项合并，
+                // 不能另起 `Download (1)`。**（用户 2026-12-17：「回收站还原系统文件夹时会出现
+                // 重复文件夹(1)，如 download」。）旧逻辑一律 uniqueTargetFile 改名，恢复出的
+                // 内容落在旁边那个 `X (1)` 里，系统相册/下载器仍只看原目录，看起来既没恢复
+                // 又多了个重复文件夹。合并时重名文件再按唯一名搬，已有内容不覆盖。
+                mergeDirectoryInto(source, target)
+                if (source.exists()) error("文件夹未能完全合并")
+                target
+            } else {
+                val spot = if (target.exists()) uniqueTargetFile(parent, target.name) else target
+                moveRecycleEntry(source, spot)
+                // moveRecycleEntry 在目标已存在时会静默跳过。源还在就说明根本没搬，
+                // 不能因为「目标路径上有文件」就报成功——那等于告诉用户已还原，实际没动。
+                if (source.exists()) error("目标位置已有同名文件")
+                spot
+            }
         }.getOrNull()
         if (dest != null) runCatching { metaOfRecycleItem(item).delete() }
+        // **还原后要让媒体库重新收录这个路径。**
+        //
+        // 删除那一步我们用 MediaIndexCleaner 把索引摘掉了（否则相册里留僵尸条目）；
+        // 文件搬回原处后，那一行并不会自动回来 —— 扫描器只对「被显式通知的路径」
+        // 建索引。不补这一步，用户会看到「从回收站恢复了视频，但相册里没有」，
+        // 与删除前正好相反的另一半坑。
+        if (dest != null) {
+            if (dest.isFile) {
+                runCatching {
+                    android.media.MediaScannerConnection.scanFile(
+                        app,
+                        arrayOf(dest.absolutePath),
+                        null,
+                        null
+                    )
+                }
+            } else {
+                // 文件夹还原：把里面每一层都通知一遍，否则整棵子树都不会进索引。
+                runCatching {
+                    val files = dest.walkTopDown()
+                        .filter { it.isFile && it.length() > 0 }
+                        .map { it.absolutePath }
+                        .take(MAX_RESCAN_FILES)
+                        .toList()
+                    if (files.isNotEmpty()) {
+                        android.media.MediaScannerConnection.scanFile(
+                            app,
+                            files.toTypedArray(),
+                            null,
+                            null
+                        )
+                    }
+                }
+            }
+        }
         return dest?.absolutePath
     }
 
@@ -1884,6 +1955,36 @@ internal fun randomRecycleId(): String {
  * 命名风格与解压「两份都留」保持一致。还原时用它替代固定拼 `(恢复 1)`：
  * 那份也存在时会把用户的文件顶掉，而覆盖等于又删了一次。
  */
+/**
+ * 还原时「原位置已经有同名文件了吗」—— 有就收敛，不再搬第二份。
+ *
+ * ## 为什么这条判据要独立成函数
+ *
+ * 单条还原与批量还原是两条代码路径，之前**批量漏了这一步**：
+ * 单条会收敛成一份，批量却直接 `restoreRecycle` → 每次搬出 `xxx (1).jpg`。
+ * 用户报的「视频和图片还原都会产生重复文件」在多选还原时 100% 复现。
+ * 抽成一处实现，两条路径共用，避免再漏。
+ *
+ * ## 为什么只判「存在同名」而不比大小 / 宽高
+ *
+ * 用户 2026-12-17：「图片会消除感叹号标记，视频不会」。旧判定要求
+ * 「文件名一致 + 不超过原大小 1.05 倍」，视频被相册转码后体积变化大 → 判成
+ * 「不是同一份」→ 照常搬出第二份。而还原的语义就是「让这个文件回到原位置」，
+ * 目的地已经有同名文件，就不该再产生一份副本。
+ *
+ * 必须**同名**才收敛：不同名说明原位置那份是另一个文件（用户另存的同名改件），
+ * 照常搬出并改名才是对的。
+ *
+ * @param originalPath 回收站条目记录的原路径
+ * @param name 回收站条目记录的原文件名
+ */
+internal fun sameNameAlreadyAt(originalPath: String, name: String): Boolean {
+    if (originalPath.isBlank() || name.isBlank()) return false
+    val live = File(originalPath)
+    return live.isFile && live.name == name
+}
+
+
 internal fun uniqueTargetFile(dir: File, name: String): File {
     val direct = File(dir, name)
     if (!direct.exists()) return direct
@@ -1948,10 +2049,56 @@ internal fun moveRecycleEntry(src: File, dest: File) {
     if (src.renameTo(dest)) return
     runCatching {
         // overwrite = false：调用方保证 dest 不存在，真撞上时宁可失败也不覆盖
-        if (src.isDirectory) src.copyRecursively(dest, overwrite = false) else src.copyTo(dest, overwrite = false)
+        copyPreservingLastModified(src, dest)
     }.onSuccess {
         if (src.isDirectory) src.deleteRecursively() else src.delete()
     }
+}
+
+/**
+ * 复制文件/目录并保留修改时间（跨卷回退路径用）。
+ * copyTo / copyRecursively 不带走 mtime，还原后修改时间会变成当前时间
+ * （用户 2026-12-17：还原文件或文件夹会修改其修改时间）。
+ */
+internal fun copyPreservingLastModified(src: File, dest: File) {
+    if (src.isDirectory) {
+        dest.mkdirs()
+        src.listFiles().orEmpty().forEach { child ->
+            copyPreservingLastModified(child, File(dest, child.name))
+        }
+        // 目录自身的 mtime 最后再写，避免被内部子项的写入刷新。
+        src.lastModified().takeIf { it > 0 }?.let { dest.setLastModified(it) }
+    } else {
+        src.copyTo(dest, overwrite = false)
+        src.lastModified().takeIf { it > 0 }?.let { dest.setLastModified(it) }
+    }
+}
+
+/**
+ * 把 [source] 目录的内容逐项并入已存在的 [target] 目录（还原同名文件夹用）。
+ *
+ * - 目标没有同名项：直接搬过去（[moveRecycleEntry] 优先 renameTo，同卷不复制）；
+ * - 两边都是目录：递归合并；
+ * - 同名文件（或类型冲突）：搬到唯一名 `X (1).ext`，**不覆盖**现有内容；
+ * - 搬空的源目录与空子目录顺手删掉；调用方靠 `source.exists()` 判断是否还有没搬成的。
+ *
+ * 放顶层是为了能用临时目录直接单测：还原时的合并/改名分支真机不好覆盖，
+ * 一旦搬错就是丢用户数据。
+ */
+internal fun mergeDirectoryInto(source: File, target: File) {
+    if (!source.isDirectory || !target.isDirectory) return
+    for (child in source.listFiles().orEmpty()) {
+        val dest = File(target, child.name)
+        when {
+            !dest.exists() -> moveRecycleEntry(child, dest)
+            child.isDirectory && dest.isDirectory -> {
+                mergeDirectoryInto(child, dest)
+                if (child.exists() && child.listFiles().orEmpty().isEmpty()) child.delete()
+            }
+            else -> moveRecycleEntry(child, uniqueTargetFile(target, child.name))
+        }
+    }
+    if (source.exists() && source.listFiles().orEmpty().isEmpty()) source.delete()
 }
 
 /**
@@ -1969,11 +2116,14 @@ internal fun writeRecycleMeta(
     name: String,
     isDir: Boolean,
     size: Long,
-    deletedAt: Long = System.currentTimeMillis()
+    deletedAt: Long = System.currentTimeMillis(),
+    modifiedAt: Long = 0L
 ): Boolean = runCatching {
     File(dir, "$id$RECYCLE_META_SUFFIX").writeText(
-        listOf(originalPath, name, deletedAt.toString(), isDir.toString(), size.toString())
-            .joinToString("\n"),
+        listOf(
+            originalPath, name, deletedAt.toString(), isDir.toString(),
+            size.toString(), modifiedAt.toString()
+        ).joinToString("\n"),
         Charsets.UTF_8
     )
     true
@@ -2037,7 +2187,11 @@ private fun readIndexedItem(meta: File, trash: File): RecycleItem? = runCatching
         isFolder = isFolder,
         sizeBytes = lines[4].toLong(),
         // 清单 14a：本地回收站文件夹显示子项数量。
-        childCount = if (isFolder && trash.isDirectory) childCountOf(trash) else 0
+        childCount = if (isFolder && trash.isDirectory) childCountOf(trash) else 0,
+        // 第 6 行是修改时间（旧版索引只有 5 行）；没有就退回数据文件自身的 mtime。
+        modifiedAt = lines.getOrNull(5)?.toLongOrNull()?.takeIf { it > 0 }
+            ?: trash.lastModified().takeIf { it > 0 }
+            ?: lines[2].toLong()
     )
 }.getOrNull()
 
@@ -2058,8 +2212,9 @@ private fun adoptRecycleItem(root: File, name: String, trash: File): RecycleItem
     val displayName = legacy?.groupValues?.get(3)?.takeIf { it.isNotBlank() }
         ?: if (isFolder) "恢复的文件夹_$stamp" else "恢复的文件_$stamp"
     val size = if (isFolder) 0L else trash.length()
+    val modified = trash.lastModified().takeIf { it > 0 } ?: deletedAt
     // 补一份索引固化下来，下次按正常条目读，不必每次都重新推断
-    writeRecycleMeta(root, name, "", displayName, isFolder, size, deletedAt)
+    writeRecycleMeta(root, name, "", displayName, isFolder, size, deletedAt, modifiedAt = modified)
     return RecycleItem(
         id = name,
         name = displayName,
@@ -2068,7 +2223,8 @@ private fun adoptRecycleItem(root: File, name: String, trash: File): RecycleItem
         deletedAt = deletedAt,
         isFolder = isFolder,
         sizeBytes = size,
-        childCount = if (isFolder) childCountOf(trash) else 0
+        childCount = if (isFolder) childCountOf(trash) else 0,
+        modifiedAt = modified
     )
 }
 

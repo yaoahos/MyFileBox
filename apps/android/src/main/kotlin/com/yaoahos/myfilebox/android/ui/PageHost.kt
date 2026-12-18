@@ -354,7 +354,12 @@ fun PageHost(
     val pendingChain = liveState.pendingPageChain
     val motion = remember(pageKey) {
         val chainForThisPage = pendingChain.takeIf { it.isNotEmpty() && it.last() == pageKey }
-        resolvePageMotion(stack, pageKey, chainForThisPage)
+        resolvePageMotion(
+            stack,
+            pageKey,
+            chainForThisPage,
+            tabOrder = vm.visibleTabs(liveState.prefs)
+        )
     }
     LaunchedEffect(pageKey, pendingChain) {
         if (pendingChain.isNotEmpty() && pendingChain.last() == pageKey) vm.consumePageChain()

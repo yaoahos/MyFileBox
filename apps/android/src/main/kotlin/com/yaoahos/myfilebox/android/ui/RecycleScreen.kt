@@ -23,12 +23,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -38,8 +38,7 @@ import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Sort
-import androidx.compose.material.icons.outlined.ViewList
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -49,7 +48,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -68,7 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yaoahos.myfilebox.android.data.LocalRepository
-import com.yaoahos.myfilebox.core.displayParent
+import com.yaoahos.myfilebox.core.FileEntry
 import com.yaoahos.myfilebox.core.FileKinds
 import com.yaoahos.myfilebox.core.RecycleItem
 import kotlinx.coroutines.delay
@@ -146,7 +144,9 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                         // 「先 height 再 padding」时，44dp 里还要再扣掉 8dp，
                         // 内容只剩 36dp < 标题 24 + 面包屑 20，第二行会被裁掉半截。
                         // 浏览页同样没有这层顶部内边距，去掉才是真的对齐。
-                        Modifier.fillMaxWidth().height(44.dp),
+                        // 下限 44dp、不再钉死：与浏览页同一原因（19sp 标题 + 20dp 面包屑
+                        // 实际渲染高度超过 44dp，写死会把面包屑第二行裁掉下半截）。
+                        Modifier.fillMaxWidth().heightIn(min = 44.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         CircleBackButton(
@@ -160,7 +160,7 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                                 }
                             },
                             label = if (selecting) "退出选择" else "返回",
-                            icon = if (selecting) Icons.Outlined.Close else Icons.Outlined.ArrowBack
+                            icon = if (selecting) Icons.Outlined.Close else Icons.AutoMirrored.Outlined.ArrowBack
                         )
                         // 与浏览页一致：标题离箭头 11dp（14+40+11=65dp 同一条竖线）。
                         Column(Modifier.weight(1f).padding(start = 11.dp)) {
@@ -189,8 +189,18 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                                         add(moduleLabel)
                                         add("回收")
                                         // 钻进子目录时把层级铺开，否则面包屑对当前所在层没有说明。
+                                        // 群晖的 recycleDir 形如 /共享/#recycle/A/B，要展开
+                                        // #recycle 之后的每一段（A、B），不能只取最后一段
+                                        // （用户 2026-12-17：进入 A/B 后只显示 B，没有 A）。
                                         val dir = state.recycleDir.trim('/')
-                                        if (dir.isNotBlank()) add(dir.substringAfterLast('/'))
+                                        if (dir.isNotBlank()) {
+                                            val afterBin = dir.substringAfter("/#recycle", "")
+                                            val segments = afterBin.trim('/').split('/').filter { it.isNotBlank() }
+                                            if (segments.isNotEmpty()) addAll(segments)
+                                            else if (afterBin.isEmpty() && !dir.contains("/#recycle")) {
+                                                add(dir.substringAfterLast('/'))
+                                            }
+                                        }
                                     },
                                     emphasizeCurrent = false,
                                     chevronSize = 11.dp
@@ -221,7 +231,7 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                                 modifier = Modifier.size(40.dp)
                             ) {
                                 Icon(
-                                    if (grid) Icons.Outlined.ViewList else Icons.Outlined.GridView,
+                                    if (grid) Icons.AutoMirrored.Outlined.ViewList else Icons.Outlined.GridView,
                                     if (grid) "切换为列表" else "切换为宫格",
                                     tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(21.dp)
@@ -345,7 +355,8 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                 }
                 grid -> {
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
+                        // 列数按屏宽自适应（手机 4 列、平板 5~7 列）。
+                        columns = mediaGridColumns(),
                         // 左右 16dp / 顶部 8dp：与浏览页、搜索页同一口径。
                         // 之前这里只有 bottom，内容直接贴边，比其它页明显更宽。
                         contentPadding = PaddingValues(
@@ -356,11 +367,12 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                         verticalArrangement = Arrangement.spacedBy(9.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(sortedItems, key = { it.trashPath }) { item ->
+                        gridItems(sortedItems, key = { it.trashPath }) { item ->
                             RecycleGridCard(
                                 item = item,
                                 selected = item.trashPath in state.recycleSelected,
                                 selecting = selecting,
+                                showFolderCount = state.recycleContext != FileContext.SYNO,
                                 onClick = {
                                     when {
                                         selecting -> vm.toggleRecycleSelected(item)
@@ -374,16 +386,18 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                     }
                 }
                 else -> {
-                    LazyColumn(
+                    // 列表模式按屏宽自适应：手机单列、平板 2~3 列（见 [listColumns]）。
+                    LazyVerticalGrid(
                         // 左右 16dp / 顶部 8dp：与浏览页、搜索页同一口径。
-                        // 之前这里只有 bottom，内容直接贴边，比其它页明显更宽。
                         contentPadding = PaddingValues(
                             start = 16.dp, end = 16.dp, top = 8.dp,
                             bottom = if (selecting) bottomBarClearance() else 24.dp
                         ),
+                        columns = listColumns(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(sortedItems, key = { it.trashPath }) { item ->
+                        gridItems(sortedItems, key = { it.trashPath }) { item ->
                             Column(Modifier.animateItem(
                                             // 默认的 animateItem 是纯 spring：'新手' 一句话里
                                             // 会出现位移过冲，删除一条时相邻行来回弹一下。
@@ -393,7 +407,6 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                                         )) {
                                 RecycleRow(
                                     item = item,
-                                    localRoot = state.localRoot,
                                     selected = item.trashPath in state.recycleSelected,
                                     selecting = selecting,
                                     onClick = {
@@ -405,7 +418,7 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                                     },
                                     onLongClick = { vm.toggleRecycleSelected(item) },
                                     showRestore = state.recycleContext != FileContext.SYNO,
-                                    showFolderHint = state.recycleDir.isBlank(),
+                                    showFolderCount = state.recycleContext != FileContext.SYNO,
                                     onRestore = { vm.restoreRecycle(item) },
                                     onDelete = {
                                         detailItem = null
@@ -461,8 +474,7 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
         FilterDialog(
             initialName = state.recycleNameFilter,
             initialExt = state.recycleExtFilter,
-            note = "两个条件同时生效，只筛回收站这一页；不区分大小写。只填后缀时只列文件、" +
-                "文件夹会一并隐藏，想看文件夹先点「清除」。退出回收站后自动清除。",
+            note = "名称与后缀同时生效，只筛回收站。",
             // 关闭只关对话框、不动筛选条件：返回键应当只退这一层（见 closeRecycleFilterDialog）。
             onDismiss = { vm.closeRecycleFilterDialog() },
             onApply = { n, e -> vm.setRecycleFilters(n, e); vm.closeRecycleFilterDialog() },
@@ -473,36 +485,37 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = { Text("彻底删除") },
+            title = { Text("彻底删除", fontWeight = FontWeight.Bold) },
             text = { Text("选中的 ${state.recycleSelected.size} 项将被彻底删除，无法恢复。") },
             confirmButton = {
-                TextButton(onClick = {
+                DialogTextButton(text = "删除", destructive = true, onClick = {
                     confirmDelete = false
                     vm.deleteRecycleItems(vm.recycleSelectedItems())
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                })
             },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } }
+            dismissButton = { DialogTextButton(text = "取消", onClick = { confirmDelete = false }) }
         )
     }
 
     if (confirmEmpty) {
         AlertDialog(
             onDismissRequest = { confirmEmpty = false },
-            title = { Text("清空回收站") },
+            title = { Text("清空回收站", fontWeight = FontWeight.Bold) },
             text = { Text("回收站中的 ${state.recycleItems.size} 项将被彻底删除，无法恢复。") },
             confirmButton = {
-                TextButton(onClick = {
+                DialogTextButton(text = "清空", destructive = true, onClick = {
                     confirmEmpty = false
                     vm.emptyRecycle()
-                }) { Text("清空", color = MaterialTheme.colorScheme.error) }
+                })
             },
-            dismissButton = { TextButton(onClick = { confirmEmpty = false }) { Text("取消") } }
+            dismissButton = { DialogTextButton(text = "取消", onClick = { confirmEmpty = false }) }
         )
     }
 
     detailItem?.let { item ->
         RecycleDetailDialog(
             item = item,
+            showFolderCount = state.recycleContext != FileContext.SYNO,
             // 原路径整行点一下即复制；「已复制」在弹窗内部显示（顶部提示会被弹窗挡住）。
             onCopyPath = { vm.copyToClipboard(item.originalPath, "路径") },
             onRestore = {
@@ -519,7 +532,6 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
 @Composable
 private fun RecycleRow(
     item: RecycleItem,
-    localRoot: String,
     selected: Boolean,
     selecting: Boolean,
     onClick: () -> Unit,
@@ -527,20 +539,19 @@ private fun RecycleRow(
     onRestore: () -> Unit,
     onDelete: () -> Unit,
     /**
-     * 折叠后的副标题是否带「父目录 · 时间」。
-     *
-     * 顶层要带：同名文件散在不同原目录里，只能靠这一行区分归属。
-     * 钻进 `#recycle` 子目录后就不用带了——这一层是哪个目录，标题下面已经写明，
-     * 每行再重复一遍当前目录名只是噪声。
-     */
-    showFolderHint: Boolean = true,
-    /**
      * 行内是否给「还原」按钮。
      *
      * 群晖回收站一律不给：那里的内容是各共享 `#recycle` 并列出来的，
      * 行内再塞按钮既挤又容易误触，统一走「长按 → 底部操作栏」。
      */
-    showRestore: Boolean = true
+    showRestore: Boolean = true,
+    /**
+     * 文件夹条目是否显示子项数量。
+     *
+     * 本地回收站文件夹显示「N 项」；群晖回收站不显示数量（用户 2026-12-17），
+     * 第三段退回类型标签「文件夹」。
+     */
+    showFolderCount: Boolean = true
 ) {
     val primary = MaterialTheme.colorScheme.primary
     Row(
@@ -556,21 +567,25 @@ private fun RecycleRow(
                 ) else Modifier
             )
             .hapticCombinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(vertical = 8.dp),
+            // 与列表行（FileRow / FolderListRow）同一套内边距：横向 14、纵向 9。
+            .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+        // 与列表行同口径：盒子比图标大一圈，图标统一 [LIST_ICON_DP]（42）。
+        // 此前这里是 40 / 32（盒 40、图标 32），比列表行小，切到回收站会明显缩水；
+        // 且文件夹与文件都取同一尺寸，不会再错位。
+        Box(Modifier.size(LIST_ICON_DP.dp), contentAlignment = Alignment.Center) {
             if (item.isFolder) {
-                FolderGlyph(32)
+                // 与文件图标同一尺寸（[LIST_ICON_DP]），两者差 1~2dp 就会看出错位。
+                FolderGlyph(LIST_ICON_DP)
             } else {
-                IconTile(FileKinds.of(item.name), 32)
+                // 传 file（指向 trashPath）才能出缩略图。回收站条目不是 FileEntry，
+                // 用 [thumbEntryOf] 造一个只供解码用的最小条目——否则这里是纯类型图标，
+                // 用户看到的就是「回收站里视频和图片没有缩略图」。
+                IconTile(FileKinds.of(item.name), LIST_ICON_DP, file = thumbEntryOf(item))
             }
             if (selected) {
-                Icon(
-                    Icons.Filled.CheckCircle, "已选择",
-                    tint = primary,
-                    modifier = Modifier.align(Alignment.TopEnd).size(16.dp)
-                )
+                SelectedCheck(modifier = Modifier.align(Alignment.TopEnd).size(17.dp))
             }
         }
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
@@ -581,39 +596,62 @@ private fun RecycleRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            // 与列表行（FileRow / FolderListRow）同一套：12sp 单行、顶部 2dp、
+            // 分隔符统一 META_SEP（用户 2026-12-17：「回收站保持样式一致」）。
+            // 副标题只留「删除时间 · 大小/数量」，不再带原父目录名
+            // （用户 2026-12-17：「回收站中列表副标题去除文件夹名称」）。
+            val meta = buildList {
+                add(LocalRepository.formatStamp(item.deletedAt))
+                add(
+                    if (item.isFolder) {
+                        if (showFolderCount) "${item.childCount} 项" else "文件夹"
+                    } else formatBytes(item.sizeBytes)
+                )
+            }.filter { it.isNotBlank() }.joinToString(META_SEP)
             Text(
-                // 同名文件只看名字分不清，补一行原位置（回收站里最常被问的就是「这是从哪删的」）。
-                // 认领回来的孤儿没有原路径，不能拿 root 去猜，直接说明不知道。
-                if (showFolderHint) {
-                    (if (item.originalPath.isBlank()) "原位置未知" else displayParent(item.originalPath, localRoot)) +
-                        " · " + LocalRepository.formatStamp(item.deletedAt)
-                } else {
-                    LocalRepository.formatStamp(item.deletedAt)
-                },
-                fontSize = 10.sp,
-                lineHeight = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                meta,
+                fontSize = 12.sp,
+                color = MutedText,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                if (item.isFolder) {
-                    if (item.childCount > 0) "${item.childCount} 项" else "文件夹"
-                } else formatBytes(item.sizeBytes),
-                fontSize = 10.sp,
-                lineHeight = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp)
             )
         }
         if (!selecting && showRestore) {
             // 本地回收站保留行内「还原」（条目就是删除单元，一键还原最省事）；
             // 群晖回收站不给——见 [showRestore]。
-            IconButton(onClick = onRestore, modifier = Modifier.size(34.dp)) {
+            // 紧凑 24dp 按钮（图标仍 18dp）：原先 34dp 盒子在 18dp 图标两侧各留 8dp
+            // 空白，叠加页面/行的左右留白后右缘空出一大块、标题可用宽度被挤压
+            // （用户 2026-12-17）。收窄后图标到屏幕右缘的距离与左侧图标留白对称。
+            IconButton(onClick = onRestore, modifier = Modifier.size(24.dp)) {
                 Icon(Icons.Outlined.Restore, "还原", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
             }
         }
     }
 }
+
+/**
+ * 把回收站条目转成「只供缩略图解码」的最小 [FileEntry]。
+ *
+ * 回收站的真实文件在 `trashPath`（`.trash/<随机 id>`），不在 `originalPath`——
+ * 后者那份已经被搬走了。缩略图要读的是磁盘上**仍然存在**的那一份，
+ * 所以 `path` 必须给 `trashPath`；名称仍用 `item.name`，
+ * 因为 `FileThumb` 按扩展名决定解码方式。
+ *
+ * 只填解码必需的字段，其余留默认：这个条目不会被用于排序、比较或落盘，
+ * 造全字段只会误导后续维护者以为它是个完整条目。
+ */
+private fun thumbEntryOf(item: RecycleItem): FileEntry? {
+    if (item.isFolder || item.trashPath.isBlank()) return null
+    return FileEntry(
+        id = item.trashPath,
+        name = item.name,
+        kind = FileKinds.of(item.name),
+        path = item.trashPath,
+        sizeBytes = if (item.sizeBytes > 0) item.sizeBytes else 0L
+    )
+}
+
 
 /** 回收条目宫格卡。 */
 @OptIn(ExperimentalFoundationApi::class)
@@ -622,6 +660,7 @@ private fun RecycleGridCard(
     item: RecycleItem,
     selected: Boolean,
     selecting: Boolean,
+    showFolderCount: Boolean = true,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -638,46 +677,48 @@ private fun RecycleGridCard(
             .padding(horizontal = 2.dp, vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        // 盒子 46dp 与文件格对齐，文件图标 36dp；文件夹图标 36 → 40（用户 2026-12-17：
+        // 文件夹图标增大、缩小与标题的空隙，仍与文件格对齐）。
+        // FileGrid 曾放大成 56/46/52 再还原，这里只把文件夹 glyph 微调一档。
         Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) {
             if (item.isFolder) {
-                FolderGlyph(36)
+                FolderGlyph(40)
             } else {
-                IconTile(FileKinds.of(item.name), 36)
+                IconTile(FileKinds.of(item.name), 36, file = thumbEntryOf(item))
             }
             if (selected) {
-                Icon(
-                    Icons.Filled.CheckCircle, "已选择", tint = primary,
-                    modifier = Modifier.align(Alignment.TopEnd).size(16.dp)
-                )
+                SelectedCheck(modifier = Modifier.align(Alignment.TopEnd).size(17.dp))
             }
         }
         Text(
             item.name,
-            fontSize = 11.sp,
+            // 按字符断行：宫格很窄，按词断行会出现「一行只有一个词、后面全空」。
+            style = wrapAnywhereStyle(fontSize = 11.sp, lineHeight = 14.sp),
             fontWeight = FontWeight.Medium,
-            maxLines = 2,
+            // 与其它宫格一致：标题固定 1 行截断（用户 2026-12-17）。
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            lineHeight = 14.sp,
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 20.dp)
+            modifier = Modifier.fillMaxWidth()
         )
         Text(
-            LocalRepository.formatStamp(item.deletedAt),
+            // 宫格时间口径：当天只给 HH:mm:ss，更早只给 yyyy/MM/dd（用户 2026-12-17）。
+            LocalRepository.formatGridStamp(item.deletedAt),
             fontSize = 9.sp,
             lineHeight = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MutedText,
             maxLines = 1,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth()
         )
         Text(
             if (item.isFolder) {
-                // 清单 14a：本地回收站文件夹显示数量，群晖不显示。
-                if (item.childCount > 0) "${item.childCount} 项" else "文件夹"
+                // 本地回收站文件夹显示数量；群晖回收站不显示数量（用户 2026-12-17）。
+                if (showFolderCount) "${item.childCount} 项" else "文件夹"
             } else formatBytes(item.sizeBytes),
             fontSize = 9.sp,
             lineHeight = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MutedText,
             maxLines = 1,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth()
@@ -689,6 +730,7 @@ private fun RecycleGridCard(
 @Composable
 private fun RecycleDetailDialog(
     item: RecycleItem,
+    showFolderCount: Boolean = true,
     onCopyPath: () -> Unit,
     onRestore: () -> Unit,
     onDismiss: () -> Unit
@@ -720,7 +762,16 @@ private fun RecycleDetailDialog(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 DetailLine("名称", item.name)
                 DetailLine("类型", if (item.isFolder) "文件夹" else "文件")
-                DetailLine("大小", if (item.isFolder) "—" else formatBytes(item.sizeBytes))
+                // 大小：文件给字节数；本地文件夹显示子项数量（原先「—」没有信息量）；
+                // 群晖回收站文件夹不显示数量，整行隐藏（用户 2026-12-17）。
+                if (!item.isFolder || showFolderCount) {
+                    DetailLine("大小", if (item.isFolder) "${item.childCount} 项" else formatBytes(item.sizeBytes))
+                }
+                // 修改时间：文件 / 文件夹原本的 mtime（老条目没有记录时为 0 → 「—」）。
+                DetailLine(
+                    "修改时间",
+                    if (item.modifiedAt > 0) LocalRepository.formatFull(item.modifiedAt) else "—"
+                )
                 DetailLine("删除时间", LocalRepository.formatFull(item.deletedAt))
                 // 认领回来的孤儿没有原路径：还原会放到下载目录，这里如实说明，
                 // 别显示一个空行让人以为信息丢了。
@@ -735,12 +786,17 @@ private fun RecycleDetailDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onRestore) {
-                Icon(Icons.Outlined.Restore, null, modifier = Modifier.size(16.dp))
-                Text("还原", modifier = Modifier.padding(start = 4.dp))
-            }
+            // **统一走 DialogTextButton**（用户 2026-12-17 附图指出：回收详情的「还原」
+            // 带一个图标、和「关闭」挤在一起，与其它弹窗的按钮完全不是一套）。
+            //
+            // 之前这里是裸 `TextButton` + 前置 `Icon`：
+            //  · TextButton 的 contentPadding 是 24/8dp、最小高度 40dp，
+            //    而 DialogTextButton 压到 10/2dp + 32dp —— 同一排按钮高度不一致；
+            //  · 图标 + 文字在窄按钮里会撑宽，把两个按钮挤到没有任何间隔。
+            // 弹窗里的动作按钮是**文字动作**，图标只会增加噪声，去掉。
+            DialogTextButton(text = "还原", recommended = true, onClick = onRestore)
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
+        dismissButton = { DialogTextButton(text = "关闭", onClick = onDismiss) }
     )
 }
 

@@ -25,9 +25,9 @@ class BreadcrumbTest {
     )
 
     @Test
-    fun `收藏页只留作返回目标不进面包屑`() {
+    fun `从收藏进入文件夹时面包屑带上收藏`() {
         val trail = listOf(page("收藏", favorites = true), page("photo"), page("2026"), page("旅行"))
-        assertEquals(listOf(1, 2, 3), breadcrumbIndices(trail))
+        assertEquals(listOf(0, 1, 2, 3), breadcrumbIndices(trail))
     }
 
     @Test
@@ -37,9 +37,9 @@ class BreadcrumbTest {
     }
 
     @Test
-    fun `分类页同样不进面包屑`() {
+    fun `从分类页进入文件夹时面包屑带上分类`() {
         val trail = listOf(page("图片", category = "图片"), page("DCIM"), page("Camera"))
-        assertEquals(listOf(1, 2), breadcrumbIndices(trail))
+        assertEquals(listOf(0, 1, 2), breadcrumbIndices(trail))
     }
 
     @Test
@@ -63,7 +63,7 @@ class BreadcrumbTest {
             page("收藏", favorites = true),
             page("photo"), page("Temp")
         )
-        assertEquals(listOf(3, 4), breadcrumbIndices(trail))
+        assertEquals(listOf(2, 3, 4), breadcrumbIndices(trail))
     }
 
     @Test

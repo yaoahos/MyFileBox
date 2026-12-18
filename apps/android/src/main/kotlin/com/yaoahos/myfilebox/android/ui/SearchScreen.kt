@@ -25,19 +25,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.runtime.produceState
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
@@ -47,8 +48,6 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Upload
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -57,8 +56,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,7 +64,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -166,7 +162,7 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
             CircleBackButton(
                 onClick = { if (selecting) vm.clearSearchSelection() else vm.closeSearch() },
                 label = if (selecting) "退出选择" else "返回",
-                icon = if (selecting) Icons.Outlined.Close else Icons.Outlined.ArrowBack
+                icon = if (selecting) Icons.Outlined.Close else Icons.AutoMirrored.Outlined.ArrowBack
             )
             // **输入框在选择态也保留**（只读），不再被「已选择 N 项」替换。
             //
@@ -372,7 +368,10 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
                 )
             }
         } else {
-            LazyColumn(
+            LazyVerticalGrid(
+                // 列数按屏宽自适应（手机单列、平板 2~3 列，见 [listColumns]）。
+                columns = listColumns(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(
                     start = 16.dp, end = 16.dp, top = 4.dp,
                     // 选择态的操作栏是浮层，列表底部要留出它的高度，否则最后一行被压住；
@@ -384,52 +383,47 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
                     ordered,
                     key = { _, file -> vm.searchKeyOf(file) }
                 ) { index, file ->
-                    // 搜索结果不再是「每行一张独立圆角卡片」。
-                    //
-                    // 之前每行各自 `background(surface, 圆角)`，相邻两行的圆角之间会露出
-                    // 页面底色，形成一串细缝——用户看到的就是「搜索列表还有分割线」。
-                    // 现在整块结果是**一张连续卡片**：只有首尾两端有圆角，中间矩形相接，
-                    // 视觉上是一条干净的列表，靠行内留白分组（与其它页口径一致）。
-                    val shape = when {
-                        ordered.size == 1 -> RoundedCornerShape(20.dp)
-                        index == 0 -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
-                        index == ordered.lastIndex -> RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
-                        else -> RectangleShape
-                    }
-                    Column(
-                        // 先 clip 再 background：整块结果卡是圆角的，而行内的按压高亮
-                        // 是一整块矩形（行本身用 RectangleShape，行与行之间不该有缝）。
-                        // 不加 clip 时，按下首行 / 末行会让高亮盖住卡片的圆角、
-                        // 在四角露出直角（与设置页分区卡是同一个问题）。
-                        Modifier.fillMaxWidth()
-                            .clip(shape)
-                            .background(MaterialTheme.colorScheme.surface, shape)
-                    ) {
-                        FileRow(
-                            file,
-                            selected = vm.searchKeyOf(file) in state.searchSelected,
-                            selecting = selecting,
-                            // 不加载缩略图：一次搜索可能几百上千条，每行一次远端请求
-                            // 会把首屏和带宽全拖垮（DS file 的搜索结果同样只用类型图标）。
-                            thumbs = false,
-                            onLongClick = { vm.toggleSearchSelected(file) },
-                            // 副标题：**文件**给「修改时间 · 大小」，不再显示所在文件夹名
-                            //（原先那一段长目录名会把时间和大小全挤出去，还要额外做截断）。
-                            // **文件夹**的大小本就是空串，于是这里自然只剩时间——保持原样不动。
-                            subtitle = listOf(file.timeLabel, file.sizeLabel)
-                                .filter { it.isNotBlank() }.joinToString(" · "),
-                            // 主标题保持原样：用户要截的是副标题里的小字文件夹名，不是文件名。
-                            // 文件夹点它就是进目录，不需要「更多」入口；
-                            // 文件的操作收在选择态底栏的「更多」里（见下方 SelectionMoreSheet）。
-                            onMore = null,
-                            // 关掉行自身的 12dp 圆角裁剪：搜索结果是「一整块连续卡片」，
-                            // 每行再各自圆角就会在行与行之间露出底色，看着像一条条分割线。
-                            // 圆角交给外层容器（首行上两角、末行下两角）。
-                            rowShape = RectangleShape,
-                        ) {
+                    // 搜索列表与普通目录列表同款（用户 2026-12-17）：
+                    // 不再给每行套外层白色卡片（surface 背景 + 20dp 圆角裁剪），
+                    // 直接沿用 FileRow 自身的 12dp 圆角、按压亮片与选中框，
+                    // 行间只用与目录页相同的分隔线。之前外层的 clip(20dp) 会把
+                    // FileRow 画的选中框四角裁掉，白色底也和页面底色格格不入。
+                    Column {
+                        val selected = vm.searchKeyOf(file) in state.searchSelected
+                        val onLongClick = { vm.toggleSearchSelected(file) }
+                        val onClick = {
                             // 选择态下点一行 = 继续勾选；否则才是打开。
                             if (selecting) vm.toggleSearchSelected(file) else vm.openSearchResult(file)
                         }
+                        if (file.isFolder) {
+                            // 与筛选 / 普通目录一致：文件夹走 FolderListRow（同款 FolderGlyph 42dp），
+                            // 不再借 FileRow 的 42dp 类型图标底板（用户 2026-12-18）。
+                            FolderListRow(
+                                name = file.name,
+                                date = file.timeLabel,
+                                count = file.childCount,
+                                fallbackMeta = file.folder,
+                                showCount = search.ctx == FileContext.LOCAL,
+                                selected = selected,
+                                selecting = selecting,
+                                onLongClick = onLongClick,
+                                onClick = onClick
+                            )
+                        } else {
+                            FileRow(
+                                file,
+                                selected = selected,
+                                selecting = selecting,
+                                onLongClick = onLongClick,
+                                // 副标题：**文件**给「修改时间 · 大小」。
+                                subtitle = listOf(file.timeLabel, file.sizeLabel)
+                                    .filter { it.isNotBlank() }.joinToString(META_SEP),
+                                // 不传 thumbs = false：图片 / 视频缩略图与普通目录同口径（用户 2026-12-18：
+                                // 搜索时的文件图标要与筛选 / 普通目录一致）。
+                                onMore = null,
+                            ) { onClick() }
+                        }
+                        if (index != ordered.lastIndex) FileListDivider()
                     }
                 }
             }
@@ -456,7 +450,7 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
                     add(SelectionAction(Icons.Outlined.ContentCopy, "复制", enabled = hasChosen) {
                         vm.stageClipboard(TransferMode.COPY, chosen, search.ctx)
                     })
-                    add(SelectionAction(Icons.Outlined.DriveFileMove, "移动", enabled = hasChosen) {
+                    add(SelectionAction(Icons.AutoMirrored.Outlined.DriveFileMove, "移动", enabled = hasChosen) {
                         vm.stageClipboard(TransferMode.MOVE, chosen, search.ctx)
                     })
                     add(SelectionAction(Icons.Outlined.Delete, "删除", enabled = hasChosen, danger = true) {
@@ -658,17 +652,15 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
                 }
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        // 没勾选任何行时，默认选面包屑中的当前目录。
-                        val pick = pendingFolder.ifBlank { pickerCurrent?.let { vm.searchFolderValueOf(it, pickerStack.isEmpty()) } ?: "all" }
-                        val pickLabel = pendingLabel.ifBlank { pickerCurrent?.label ?: "所有位置" }
-                        vm.setSearchFolder(pick, pickLabel)
-                        folderDialog = false
-                    }
-                ) { Text("选择") }
+                DialogTextButton(text = "选择", onClick = {
+                    // 没勾选任何行时，默认选面包屑中的当前目录。
+                    val pick = pendingFolder.ifBlank { pickerCurrent?.let { vm.searchFolderValueOf(it, pickerStack.isEmpty()) } ?: "all" }
+                    val pickLabel = pendingLabel.ifBlank { pickerCurrent?.label ?: "所有位置" }
+                    vm.setSearchFolder(pick, pickLabel)
+                    folderDialog = false
+                })
             },
-            dismissButton = { TextButton(onClick = { folderDialog = false }) { Text("取消") } }
+            dismissButton = { DialogTextButton(text = "取消", onClick = { folderDialog = false }) }
         )
     }
 
@@ -678,16 +670,15 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
             onDismiss = { extDialog = false },
             spacing = 6.dp,
             confirmButton = {
-                Button(
-                    onClick = { vm.setSearchExt(extText); extDialog = false },
-                    shape = RoundedCornerShape(12.dp)
-                ) { Text("应用后缀") }
+                // 与其他弹窗共用 40dp / 12dp 圆角主按钮：裸 Button 的最小触控高度
+                // 会把本体撑到 48dp，与同一排的 DialogTextButton「清除」高低不齐。
+                DialogPrimaryButton(text = "应用", onClick = {
+                    vm.setSearchExt(extText)
+                    extDialog = false
+                })
             },
-            dismissButton = {
-                TextButton(onClick = { vm.setSearchExt(""); extDialog = false }) { Text("清除") }
-            }
+            dismissButton = { DialogTextButton(text = "清除", onClick = { vm.setSearchExt(""); extDialog = false }) }
         ) {
-            Text("输入文件后缀，例如 jpg, png 或 .pdf。", fontSize = 12.sp, color = MutedText)
             OutlinedTextField(
                 value = extText,
                 onValueChange = { extText = it },
@@ -697,7 +688,7 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
                 colors = dialogFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
-            Text("支持逗号或空格分隔多个后缀；留空表示不限。", fontSize = 12.sp, color = MutedText)
+            Text("例如 jpg, png；多个用逗号或空格分隔，留空不限。", fontSize = 12.sp, color = MutedText)
         }
     }
 }

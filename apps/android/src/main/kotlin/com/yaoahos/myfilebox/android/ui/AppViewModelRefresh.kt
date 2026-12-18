@@ -254,6 +254,11 @@ internal fun AppViewModel.bootstrapSyno() {
         if (synoBootstrapStarted) return
         val session = state.session ?: return
         if (session.sid.isBlank()) return
+        // 同一会话已经成功预热过就不再重复拉：SynoHome 每次从文件夹返回都会重新
+        // 进入组合并重跑 LaunchedEffect，旧实现每次返回都再发共享 + 卷两个请求，
+        // 中继慢的时候还会触发一遍自愈——表现就是「时不时要加载 / 重试」。
+        // 失败时不记 sid：下次进首页仍会重试；切网时 notifyNetworkChanged 会清掉记录。
+        if (session.sid == bootstrappedSid) return
         synoBootstrapStarted = true
         viewModelScope.launch {
             // 用独立的 synoLoading，不碰全局 loading：后者会被本地扫描提前复位，
@@ -270,6 +275,10 @@ internal fun AppViewModel.bootstrapSyno() {
                 if (!refreshed && state.connectHint) {
                     requestSynoRecovery("群晖首页预热失败")
                     recoveryJob?.join()
+                } else if (refreshed) {
+                    // 只记实际参与这次请求的 sid：若期间被后台重登换了新 sid，
+                    // 新的 LaunchedEffect 会再补一次预热，不会漏刷。
+                    bootstrappedSid = session.sid
                 }
             } finally {
                 state = state.copy(synoLoading = false)
@@ -327,7 +336,7 @@ internal fun AppViewModel.refreshBrowser() {
                 try {
                     when (browser.ctx) {
                         FileContext.LOCAL -> {
-                            val fresh = sortFiles(favoriteFiles(FileContext.LOCAL))
+                            val fresh = sortFiles(favoriteFiles(FileContext.LOCAL), tabKey = "local")
                             // 期间可能已离开收藏页或切了端：只回写同一页。
                             if (state.browser?.favorites == true && state.browser?.ctx == FileContext.LOCAL) {
                                 state = state.copy(browser = state.browser?.copy(items = fresh))
@@ -378,7 +387,11 @@ internal fun AppViewModel.refreshBrowser() {
                         val items = result.getOrDefault(emptyList())
                         // 期间用户可能已经切走目录：只回写同一位置的列表。
                         if (state.browser?.location == browser.location) {
-                            state = state.copy(browser = state.browser?.copy(items = sortFiles(items)))
+                            state = state.copy(
+                                browser = state.browser?.copy(
+                                    items = sortFiles(items, tabKey = sortTabKeyOf(browser.ctx))
+                                )
+                            )
                         }
                     } finally {
                         endPull(token, outcome)
@@ -467,26 +480,40 @@ internal suspend fun AppViewModel.pullSynoSummary(): Boolean {
             return false
         }
         return kotlinx.coroutines.coroutineScope {
-            val sharesJob = async { runCatching { dsm.shares(session) } }
-            val volumesJob = async { runCatching { dsm.volumes(session) } }
-            val shares = sharesJob.await().getOrNull()
-            val volumes = volumesJob.await().getOrNull()
+            val sharesDeferred = async { runCatching { dsm.shares(session) } }
+            val volumesDeferred = async { runCatching { dsm.volumes(session) } }
+            val sharesResult = sharesDeferred.await()
+            val volumesResult = volumesDeferred.await()
+            val shares = sharesResult.getOrNull()
+            val volumes = volumesResult.getOrNull()
             // 一次失败不清空已有列表：留在界面上的旧数据比空白有用。
             val mergedShares = shares ?: state.shares
             val mergedVolumes = volumes ?: state.volumes
-            val refreshed = shares != null || volumes != null
-            state = state.copy(
-                shares = mergedShares,
-                volumes = mergedVolumes,
-                // 只有真拿到数据才算通道可用；两个请求都失败时保留原有提示，
-                // 否则「连不上」的提示会被这一行悄悄抹掉。
-                connectHint = if (refreshed) false else state.connectHint
-            )
-            // 成功拿到结果就落一份快照，下次冷启动首帧直接显示。
-            if (refreshed) {
+            // **共享列表失败不能拿「卷拉到了」当成功。** 以前 dsm.shares 把异常吞成空表，
+            // 于是首页偶发显示「群晖上没有共享文件夹」，下拉刷新也一直空着、不触发自愈。
+            // 现在共享请求失败时保留旧列表并挂上连接提示（bootstrapSyno 据此走恢复流程）。
+            val sharesOk = shares != null
+            val failure = sharesResult.exceptionOrNull()
+            state = if (sharesOk) {
+                state.copy(
+                    shares = mergedShares,
+                    volumes = mergedVolumes,
+                    // 共享列表真拿到了说明通道已经可用，切网提示不再需要。
+                    connectHint = false
+                )
+            } else {
+                state.copy(
+                    shares = mergedShares,
+                    volumes = mergedVolumes,
+                    message = "群晖连接失败：${friendlyNetError(failure, "无法读取共享文件夹")}",
+                    connectHint = true
+                )
+            }
+            // 只有共享列表真拿到才落快照：失败时落旧/空值只会让下次冷启动继续空着。
+            if (sharesOk) {
                 saveSynoSnapshot(mergedShares, mergedVolumes)
             }
-            refreshed
+            sharesOk
         }
     }
 
@@ -995,13 +1022,9 @@ internal fun AppViewModel.saveSyncConfig(
         syncStore.save(next, cipher.takeIf { it.isNotBlank() })
         val stored = syncStore.load()
         // 保存只落盘，不立刻上传：这时本机配置可能还是默认值，一上传就把云端那份好的
-        // 覆盖掉。第一轮自动同步排到一个周期之后，想马上传用「立即上传」。
-        state = state.copy(sync = stored, message = "已保存云同步设置，将按所选周期自动上传")
-        ConfigSyncScheduler.apply(
-            getApplication(),
-            if (stored.configured) stored.autoHours else 0,
-            delayFirstRun = true
-        )
+        // 覆盖掉。想马上传用「立即上传」；自动同步会在**下次打开应用**时按到期情况补一次
+        // （用户 2026-12-17：不再挂后台周期任务）。
+        state = state.copy(sync = stored, message = "已保存云同步设置，将在下次打开时自动上传")
     }
 
 
@@ -1011,16 +1034,16 @@ internal fun AppViewModel.setSyncInterval(hours: Int) {
         val stored = syncStore.load()
         // 周期标签在设置行里已经显示，不再额外弹提示。
         state = state.copy(sync = stored)
-        // 改周期同样延后第一轮，避免「刚调完间隔就立刻传一次」。
-        ConfigSyncScheduler.apply(getApplication(), if (stored.configured) hours else 0, delayFirstRun = true)
+        // 改周期不立刻上传；下次打开应用时按新周期判到期（不再有后台任务可调度）。
     }
 
 
-    /** 断开云同步：清掉地址、账号、密码与配置密码，并撤销后台任务。 */
+    /** 断开云同步：清掉地址、账号、密码与配置密码。 */
 internal fun AppViewModel.clearSyncConfig() {
         syncStore.clear()
         state = state.copy(sync = syncStore.load(), message = "已清除云同步设置")
-        ConfigSyncScheduler.apply(getApplication(), 0)
+        // 清除后不再有任何到期判定（configured = false），无需撤销调度。
+        // 老版本留下的周期任务由启动时的 [ConfigSyncScheduler.cancelLegacyWork] 撤掉。
     }
 
 

@@ -34,7 +34,8 @@ class SynoRecycleIndex(private val file: File) {
                     trashPath = o.optString("trashPath"),
                     deletedAt = o.optLong("deletedAt"),
                     sizeBytes = o.optLong("sizeBytes"),
-                    isFolder = o.optBoolean("isFolder")
+                    isFolder = o.optBoolean("isFolder"),
+                    modifiedAt = o.optLong("modifiedAt")
                 )
             }
         }.getOrDefault(emptyList())
@@ -86,6 +87,7 @@ class SynoRecycleIndex(private val file: File) {
                     put("deletedAt", item.deletedAt)
                     put("sizeBytes", item.sizeBytes)
                     put("isFolder", item.isFolder)
+                    put("modifiedAt", item.modifiedAt)
                 })
             }
             file.parentFile?.mkdirs()

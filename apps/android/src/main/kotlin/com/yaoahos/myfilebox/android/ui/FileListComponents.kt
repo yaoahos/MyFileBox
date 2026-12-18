@@ -38,7 +38,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.Icons
@@ -70,7 +69,6 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.RadioButton
@@ -83,7 +81,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -129,6 +126,7 @@ import com.yaoahos.myfilebox.android.R
 import com.yaoahos.myfilebox.android.data.ExtractConflict
 import com.yaoahos.myfilebox.android.data.LocalRepository
 import kotlinx.coroutines.launch
+import com.yaoahos.myfilebox.android.ui.theme.folderIconColor
 import com.yaoahos.myfilebox.android.ui.theme.semanticColors
 
 @Composable
@@ -393,11 +391,14 @@ fun CategoryTile(
  * 文件夹图标。旧实现直接画固定的蓝色 PNG（ic_folder_blue），所以「主题与外观」
  * 换成红 / 绿之后，首页和列表里满屏仍是品牌蓝——改代码里的 tint 完全无效，
  * 颜色本来就烧在图片像素里。
- * 现在改矢量绘制：主体跟随主题色，顶部一条白色内页保留原图「文件夹里有纸」的层次。
+ * 现在改矢量绘制：主体取 [folderIconColor]，顶部一条白色内页保留原图「文件夹里有纸」的层次。
+ * 颜色口径（用户 2026-12-18 最终定稿）：图标色就是当前主题色本身，饱和度 / 亮度
+ * 一律不压（含品牌蓝与极艳青柠 / 亮黄）；不锚定蓝灰，橙 / 黄主题就是橙 / 黄。
+ * 若要改亮暗或浓淡，走外观页「主题色调节」开关，它对包括图标在内的主题色范围生效。
  */
 @Composable
 fun FolderGlyph(size: Int = 32) {
-    val accent = MaterialTheme.colorScheme.primary
+    val accent = folderIconColor()
     Box(Modifier.size(size.dp)) {
         // 整体放大 12%：Material 的 folder 图形在 24dp 画布里只占约 20×17，
         // 直接按 size 摆放会比同尺寸的其它图标小一圈。graphicsLayer 只改绘制、
@@ -419,7 +420,8 @@ fun FolderGlyph(size: Int = 32) {
                     .fillMaxWidth(0.66f)
                     .height((size * 0.044f).dp)
                     .clip(RoundedCornerShape(percent = 50))
-                    .background(Color.White)
+                    // 内页分界线跟随主题表面色（原来写死纯白，换了主题色后与卡片底色脱节）。
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
             )
         }
     }
@@ -441,8 +443,14 @@ fun FolderCard(item: FolderCard, onClick: () -> Unit) {
         ) {
             FolderGlyph(27)
         }
-        Text(item.name, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 2,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp))
+        Text(
+            item.name,
+            style = wrapAnywhereStyle(fontSize = 12.sp),
+            fontWeight = FontWeight.Bold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 10.dp)
+        )
         Text(item.meta, fontSize = 12.sp, color = MutedText, maxLines = 1,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
     }
@@ -479,41 +487,64 @@ fun FolderList(
     onLongClick: (String) -> Unit = {},
     showMore: Boolean = false
 ) {
-    Column(Modifier.padding(horizontal = 16.dp)) {
-        items.forEachIndexed { folderIndex, item ->
-            val id = "home-folder:${item.path}"
-            FolderListRow(
-                name = item.name,
-                date = item.date,
-                count = item.count,
-                fallbackMeta = item.meta,
-                showCount = showCount,
-                selected = id in selectedIds,
-                selecting = selecting,
-                onLongClick = { onLongClick(id) },
-                onClick = { if (selecting) onToggle(id) else onClick(item) },
-                onMore = { onMore(item) },
-                showMore = showMore
-            )
-            // 只在「后面还有内容」时补行间距：最后一个文件夹后面没有文件时
-            // 多出的间隔会让列表底部凭空多出一截空白，看起来像内容被截断。
-            if (folderIndex != items.lastIndex || files.isNotEmpty()) {
-                FileListDivider()
-            }
-        }
-        files.forEachIndexed { index, file ->
-            val id = file.id
-            FileRow(
-                file = file,
-                selected = id in selectedIds,
-                selecting = selecting,
-                onLongClick = { onLongClick(id) },
-                onClick = { if (selecting) onToggle(id) else onFileClick(file) },
-                onMore = { onFileMore(file) },
-                showMore = showMore
-            )
-            if (index < files.lastIndex) {
-                FileListDivider()
+    // ## 平板分列 —— 与目录页、宫格用**同一套**列数口径
+    //
+    // 用户 2026-12-17：「三个底栏首页的列表展示没有做平板优化么，不要搞两套规则」。
+    // 首页列表原先用 `Column` 手工铺排，无论多宽都是单列；而目录页列表已经按
+    // `listColumns()` 分列了——同一类内容两套行为，所以这里补上。
+    //
+    // **不能用 `LazyVerticalGrid`**：`FolderList` 是嵌在外层 `LazyColumn` 的 item 里的，
+    // Lazy 套 Lazy 会触发「无限高度测量」问题。这里改用 `BoxWithConstraints`
+    // 按可用宽度算列数、再用 `Row + weight(1f)` 手工分列，与 `FolderGridRow` 同一手法。
+    BoxWithConstraints(Modifier.padding(horizontal = 16.dp)) {
+        val columns = listColumnsForWidth(maxWidth.value)
+        // 文件夹与文件是**同一份内容序列**：分列时不能让文件夹全排在文件前面占满整行，
+        // 否则第一行全是文件夹、第二行才开始文件，视觉上像两张表。合并后按顺序流式排布。
+        val cells: List<Any> = items + files
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            cells.chunked(columns).forEach { row ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    row.forEach { cell ->
+                        Box(Modifier.weight(1f)) {
+                            when (cell) {
+                                is FolderCard -> {
+                                    val id = "home-folder:${cell.path}"
+                                    FolderListRow(
+                                        name = cell.name,
+                                        date = cell.date,
+                                        count = cell.count,
+                                        fallbackMeta = cell.meta,
+                                        showCount = showCount,
+                                        selected = id in selectedIds,
+                                        selecting = selecting,
+                                        onLongClick = { onLongClick(id) },
+                                        onClick = { if (selecting) onToggle(id) else onClick(cell) },
+                                        onMore = { onMore(cell) },
+                                        showMore = showMore
+                                    )
+                                }
+                                is FileEntry -> {
+                                    FileRow(
+                                        file = cell,
+                                        selected = cell.id in selectedIds,
+                                        selecting = selecting,
+                                        onLongClick = { onLongClick(cell.id) },
+                                        onClick = {
+                                            if (selecting) onToggle(cell.id) else onFileClick(cell)
+                                        },
+                                        onMore = { onFileMore(cell) },
+                                        showMore = showMore
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    // 末行不满时补空位，避免最后几个格子被 weight 拉宽。
+                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                }
             }
         }
     }
@@ -531,8 +562,8 @@ fun FolderListRow(
     selecting: Boolean = false,
     onLongClick: () -> Unit = {},
     onUnfavorite: (() -> Unit)? = null,
-    /** 见 [FileRow.deferredClick]：点文件夹一定会跳页，默认延后执行以让按压淡片可见。 */
-    deferredClick: Boolean = !selecting,
+    /** 见 [FileRow.deferredClick]：默认立即跳转，与宫格同速。 */
+    deferredClick: Boolean = false,
     onClick: () -> Unit,
     // 文件夹不再带三点按钮（清单 17）：默认无 onMore。
     onMore: (() -> Unit)? = null,
@@ -540,10 +571,13 @@ fun FolderListRow(
 ) {
     val shape = RoundedCornerShape(12.dp)
     val actualClick = if (deferredClick) rememberFlashClick(onClick) else onClick
+    // 与 FileRow 同口径补按压亮片（列表行原本没有任何反馈）。
+    val interaction = remember { MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
             .clip(shape)
+            .pressFeedback(interaction, radius = 12.dp)
             .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = .45f) else Color.Transparent)
             .then(
                 if (selected || selecting) Modifier.border(
@@ -552,25 +586,40 @@ fun FolderListRow(
                     shape = shape
                 ) else Modifier
             )
-            .hapticCombinedClickable(onClick = actualClick, onLongClick = onLongClick)
-            // 与 [FileRow] 同口径：去掉分割线后靠行内留白分组，5dp → 9dp。
-            .padding(horizontal = 4.dp, vertical = 9.dp),
+            .hapticCombinedClickable(
+                interactionSource = interaction,
+                onClick = actualClick, onLongClick = onLongClick
+            )
+            // 用户 2026-12-17：「列表展示时，文件夹与文件不能左对齐」。
+            //
+            // 目录页列表里 `FolderListRow` 与 [FileRow] **混在同一个 gridItemsIndexed**
+            // 里（文件夹走这里、文件走 FileRow），但两者水平 padding 原本不同：
+            // 这里是 4dp、FileRow 是 14dp —— 差 10dp，同一条列表里图标明显错开。
+            // 现在统一为 14dp（与 FileRow 一致），目录页两者左边缘对齐。
+            //
+            // 备注：首页 `FolderList` 外层另有 16dp padding，所以首页文件夹行
+            // 会从 20dp 变成 30dp（右移 10dp）。首页整块只有文件夹、不涉及与文件
+            // 对齐，且 10dp 在 16dp 外框里仍属正常留白。
+            .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        FolderGlyph(38)
+        // 与文件图标**同一尺寸**（[LIST_ICON_DP] = 42）。
+        // 两者差 1~2dp 就会在同一条列表里看出错位（用户 2026-12-17 反了两轮）。
+        FolderGlyph(LIST_ICON_DP)
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(name, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val meta = if (date.isNotBlank() || (showCount && count > 0)) {
-                listOf(date, if (showCount) "$count 项" else "").filter { it.isNotBlank() }.joinToString("  |  ")
+                listOf(date, if (showCount) "$count 项" else "").filter { it.isNotBlank() }.joinToString(META_SEP)
             } else fallbackMeta
-            Text(meta, fontSize = 12.sp, color = MutedText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+            // 没有元信息时不再渲染一行空 Text（群晖首页共享文件夹只有名称一行）：
+            // 空行会把单行标题顶到行上半部、下方留一块空白（用户 2026-12-18：
+            // 「标题没有垂直居中，只有一行还靠上方」）。Row 垂直居中后标题自然居中。
+            if (meta.isNotBlank()) {
+                Text(meta, fontSize = 12.sp, color = MutedText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+            }
         }
         when {
-            selected -> Icon(
-                Icons.Filled.CheckCircle, "已选择",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
-            )
+            selected -> SelectedCheck(modifier = Modifier.size(20.dp))
             onUnfavorite != null -> IconButton(onClick = onUnfavorite, modifier = Modifier.size(30.dp)) {
                 Icon(Icons.Filled.Star, "取消收藏", tint = semanticColors().star, modifier = Modifier.size(18.dp))
             }
@@ -616,7 +665,10 @@ fun FolderGrid(
             .fillMaxWidth()
             .padding(vertical = 2.dp)
     ) {
-        val columns = if (maxWidth >= 600.dp) 6 else 4
+        // 列数按**实际可用宽**反推，而不是读屏宽：
+        // `BoxWithConstraints` 给的 maxWidth 已扣掉父级 padding，比自己减常数更准。
+        // 口径见 [gridColumnsForWidth]（与目录页宫格、首页分行同一套）。
+        val columns = gridColumnsForWidth(maxWidth.value)
         val cells: List<Any> = items + files
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             cells.chunked(columns).forEach { row ->
@@ -740,25 +792,29 @@ private fun HomeFileTile(
             .padding(horizontal = 2.dp, vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        // 用户 2026-12-17：「宫格展示时，标题与图标之间的空隙过大，
+        // 这都是因为你放大了文件图标撑大导致的」。
+        // 原版（v1.1.9）是 盒子 40dp + 图标 36dp；此前被放大成 盒子 56 + 图标 52，
+        // 盒子高出 16dp，标题就被推远 16dp —— 空隙的来源就在这里。现还原。
         Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
             IconTile(file.kind, 36, file = file)
-            if (selected) Icon(
-                Icons.Filled.CheckCircle, "已选择", tint = primary,
-                modifier = Modifier.align(Alignment.TopEnd).size(16.dp)
+            if (selected) SelectedCheck(
+                modifier = Modifier.align(Alignment.TopEnd).size(17.dp)
             )
         }
-        // 清单 2/6：名称字号行高与文件夹统一（11sp / 14sp）。
+        // 名称字号行高与文件夹统一（11sp / 14sp）。
+        // 用户 2026-12-17：「把网格标题固定为 1 行截断，这样文件夹和文件样式一致，
+        // 图标与标题、标题与副标题之间的行距也不用撑那么大」。不再预留第二行，
+        // 标题区恒为一行（14sp 行高），截断走省略号。
         Text(
             text = file.name,
-            fontSize = 11.sp,
+            style = wrapAnywhereStyle(fontSize = 11.sp, lineHeight = 14.sp),
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
-            maxLines = 2,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            lineHeight = 14.sp,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 20.dp)
                 .padding(top = 2.dp)
         )
         FileMetaLine(file, Modifier.fillMaxWidth(), fontSize = 9.sp, grid = true)
@@ -803,39 +859,47 @@ private fun FolderTile(
             .padding(horizontal = 2.dp, vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        // 同 HomeFileTile：盒子 40dp 不变（卡片与标题位置与文件格对齐）。
+        // 文件夹图标 36 → 40（用户 2026-12-17：「文件夹图标适当再增大一点，使其与标题
+        // 之间的空隙小一点，但与文件还是要对齐」）：FolderGlyph 的图形实占只有 size 的
+        // 约 0.8 倍，36 在 40 盒里上下还空 4dp；放大到 40 后底部更贴近标题，盒子仍与
+        // 文件格同为 40，标题基线不受影响。
         Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-            FolderGlyph(36)
-            if (selected) Icon(
-                Icons.Filled.CheckCircle, "已选择", tint = primary,
-                modifier = Modifier.align(Alignment.TopEnd).size(16.dp)
+            FolderGlyph(40)
+            if (selected) SelectedCheck(
+                modifier = Modifier.align(Alignment.TopEnd).size(17.dp)
             )
         }
+        // 与 HomeFileTile 同口径：标题固定 1 行截断（用户 2026-12-17）。
         Text(
             text = item.name,
-            fontSize = 11.sp,
+            style = wrapAnywhereStyle(fontSize = 11.sp, lineHeight = 14.sp),
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
-            maxLines = 2,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            lineHeight = 14.sp,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 20.dp)
                 .padding(top = 2.dp)
         )
         // 日期一行、数量一行（清单 15）；9sp 免得宫格里截断（清单 16）。
         // 宫格口径：今天给时间、更早给日期（与文件格一致）。
         // 清单 3（3.1.0）：群晖/网络不显示数量，showCount 控制。
-        Text(
-            LocalRepository.formatGridText(item.date).ifBlank { " " },
-            fontSize = 9.sp,
-            lineHeight = 12.sp,
-            color = MutedText,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth()
-        )
+        // 两项都没有时（群晖首页共享文件夹只有标题一行）不再画占位空行：
+        // 占位会把单行标题上面挤住、看起来靠上方（用户 2026-12-18）。
+        val dateText = LocalRepository.formatGridText(item.date)
+        if (dateText.isNotBlank()) {
+            Text(
+                dateText,
+                fontSize = 9.sp,
+                lineHeight = 12.sp,
+                color = MutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
         if (showCount) {
             Text(
                 "${item.count} 项",
@@ -889,11 +953,16 @@ fun BrowserFolderTile(
             .padding(horizontal = 2.dp, vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        // 必须与目录页文件格 FileGridCard 的盒子一致（46dp）：两者在同一个网格里混排，
+        // 盒子差 6dp 会让图标中心差 3dp、标题第一行差 6dp（用户 2026-12-17）。
+        // 原版 v1.1.9 这里就是 46dp（此前被误还原成首页的 40dp，首页两格都是 40 不受影响）。
+        // 文件夹图标 36 → 44（用户 2026-12-17：文件夹图标增大、缩小与标题的空隙，同时
+        // 保持与文件格对齐）。盒子仍为 46dp 与 FileGridCard 一致；文件缩略图 42dp，
+        // FolderGlyph 图形实占约 0.9 倍，44 的视觉尺寸与文件缩略图对齐。
         Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) {
-            FolderGlyph(36)
+            FolderGlyph(44)
             when {
-                selected -> Icon(
-                    Icons.Filled.CheckCircle, "已选择", tint = primary,
+                selected -> SelectedCheck(
                     modifier = Modifier.align(Alignment.TopEnd).size(18.dp)
                 )
                 onUnfavorite != null -> IconButton(
@@ -906,30 +975,33 @@ fun BrowserFolderTile(
         }
         Text(
             text = name,
-            fontSize = 11.sp,
+            style = wrapAnywhereStyle(fontSize = 11.sp, lineHeight = 14.sp),
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
-            maxLines = 2,
+            // 与其他宫格磁贴一致：标题固定 1 行截断（用户 2026-12-17）。
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            lineHeight = 14.sp,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 20.dp)
                 .padding(top = 2.dp)
         )
         // 日期一行、数量一行（清单 15）；字号 9sp 让宫格里不再截断（清单 16）。
         // 宫格口径：今天给时间、更早给日期（与文件格一致）。
         // 清单 3（3.1.0）：群晖/网络不显示数量。
-        Text(
-            LocalRepository.formatGridText(date).ifBlank { " " },
-            fontSize = 9.sp,
-            lineHeight = 12.sp,
-            color = MutedText,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth()
-        )
+        // 日期为空且不显示数量时不再画占位空行（同 FolderTile：单行标题不再靠上）。
+        val dateText = LocalRepository.formatGridText(date)
+        if (dateText.isNotBlank()) {
+            Text(
+                dateText,
+                fontSize = 9.sp,
+                lineHeight = 12.sp,
+                color = MutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
         if (showCount) {
             Text(
                 "$count 项",

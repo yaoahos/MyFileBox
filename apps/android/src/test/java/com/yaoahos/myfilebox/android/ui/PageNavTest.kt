@@ -132,6 +132,34 @@ class PageNavTest {
         )
     }
 
+
+    @Test
+    fun `同一栏内首页与登录页按栈判定进与退`() {
+        val stack = PageStack()
+        assertEquals(PageMotionKind.Forward, resolvePageMotion(stack, "home/SYNO"))
+        // 首页 → 登录门 / 编辑连接：同一栏内不是底栏平移，按进入算前进。
+        assertEquals(PageMotionKind.Forward, resolvePageMotion(stack, "login/SYNO"))
+        // 返回 / 登录成功回首页：目标是栈里那一页，按返回算。
+        assertEquals(PageMotionKind.Back, resolvePageMotion(stack, "home/SYNO"))
+        assertEquals(listOf("home/SYNO"), stack.keys)
+    }
+
+    @Test
+    fun `底栏重排后方向按实际显示顺序判定`() {
+        val stack = PageStack()
+        resolvePageMotion(stack, "home/SYNO")
+        // 显示顺序 [群晖, 本地, 网络]：群晖 → 本地是往右切。
+        assertEquals(
+            PageMotionKind.Tab(toRight = true),
+            resolvePageMotion(stack, "home/LOCAL", tabOrder = listOf(TabKey.SYNO, TabKey.LOCAL, TabKey.NET))
+        )
+        // 本地 → 群晖是往左切。
+        assertEquals(
+            PageMotionKind.Tab(toRight = false),
+            resolvePageMotion(stack, "home/SYNO", tabOrder = listOf(TabKey.SYNO, TabKey.LOCAL, TabKey.NET))
+        )
+    }
+
     @Test
     fun `文件夹多级返回仍按栈判定`() {
         val stack = PageStack()

@@ -6,7 +6,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -51,7 +50,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Schedule
@@ -68,7 +67,6 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.RadioButton
@@ -81,7 +79,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -145,9 +142,10 @@ fun CompressDialog(
         title = "压缩",
         onDismiss = onDismiss,
         confirmButton = {
-            TextButton(onClick = {
-                onConfirm(name.trim().ifBlank { defaultName }, format, password)
-            }) { Text("开始压缩") }
+            DialogPrimaryButton(
+                text = "压缩",
+                onClick = { onConfirm(name.trim().ifBlank { defaultName }, format, password) }
+            )
         }
     ) {
         OutlinedTextField(
@@ -163,10 +161,25 @@ fun CompressDialog(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("zip" to "ZIP", "7z" to "7Z").forEach { (value, label) ->
                 val active = format == value
+                // 用户 2026-12-17：「弹窗中的选项（如压缩格式）也加上底色，切换时不要跳来跳去」。
+                //
+                // 原来这里没有任何底色：未选中是透明、选中只是文字换成主色 + 一个勾。
+                // 「跳来跳去」的直接原因是**选中与否的视觉重量差太大**——
+                // 未选中是纯文字、选中多出一个 15dp 的勾，文字被勾挤得往左移，
+                // 于是点一下切换，两个选项的文字位置都变。
+                // 现在：两种状态都有底色（选中主色容器、未选中 surface 浅底），
+                // 圆角与高度一致，勾始终占位（未选中用透明占位），文字不会因勾的出现而移动。
                 Row(
                     Modifier
                         .weight(1f)
                         .height(42.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        // 与「默认启动页 / 主题模式」同一套分段口径（用户 2026-12-18）：
+                        // 独立圆角片、选中一层主题薄纱、未选中近白，均不加描边。
+                        .background(
+                            if (active) segmentTrackColor()
+                            else MaterialTheme.colorScheme.surfaceContainerLowest
+                        )
                         .clickable { format = value },
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
@@ -177,14 +190,14 @@ fun CompressDialog(
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                     )
-                    if (active) {
-                        Icon(
-                            Icons.Outlined.Check,
-                            null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(start = 4.dp).size(15.dp)
-                        )
-                    }
+                    // **勾始终占位**：未选中时用 alpha = 0 的同尺寸图标，
+                    // 这样切换时文字不会因为勾的出现/消失而左右跳动。
+                    Icon(
+                        Icons.Outlined.Check,
+                        null,
+                        tint = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        modifier = Modifier.padding(start = 4.dp).size(15.dp)
+                    )
                 }
             }
         }
@@ -282,11 +295,12 @@ fun ExtractDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                onConfirm(if (pickMode == "here") null else pickPath)
-            }) { Text("开始解压") }
+            DialogTextButton(
+                text = "解压",
+                onClick = { onConfirm(if (pickMode == "here") null else pickPath) }
+            )
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        dismissButton = { DialogTextButton(text = "取消", onClick = onDismiss) }
     )
 }
 
@@ -336,10 +350,8 @@ fun ExtractConflictDialog(
                 ConflictOption("两份都保留", "新解出的自动改名，加 (1)", ExtractConflict.KEEP_BOTH, choice) { choice = it }
             }
         },
-        confirmButton = {
-            TextButton(onClick = { onChoose(choice) }) { Text("开始解压") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        confirmButton = { DialogTextButton(text = "解压", recommended = true, onClick = { onChoose(choice) }) },
+        dismissButton = { DialogTextButton(text = "取消", onClick = onDismiss) }
     )
 }
 
@@ -361,7 +373,7 @@ fun ExtractPasswordDialog(
         title = "需要密码",
         onDismiss = onDismiss,
         spacing = 8.dp,
-        confirmButton = { TextButton(onClick = { onConfirm(password) }) { Text("解压") } }
+        confirmButton = { DialogTextButton(text = "解压", recommended = true, onClick = { onConfirm(password) }) }
     ) {
         Text("「${prompt.archiveName}」已加密，请输入解压密码。", fontSize = 12.sp, lineHeight = 18.sp)
         if (prompt.message != DEFAULT_EXTRACT_PASSWORD_MESSAGE) {
@@ -418,10 +430,11 @@ fun RenameDialog(
         title = "重命名",
         onDismiss = onDismiss,
         confirmButton = {
-            TextButton(
+            DialogPrimaryButton(
+                text = "保存",
                 enabled = name.isNotBlank() && name != currentName,
                 onClick = { onConfirm(name.trim()) }
-            ) { Text("保存") }
+            )
         }
     ) {
         OutlinedTextField(
@@ -457,10 +470,10 @@ fun ShareLinkDialog(
         title = "共享设置",
         onDismiss = onDismiss,
         confirmButton = {
-            Button(
-                onClick = { onConfirm(password.trim(), expireChoice) },
-                shape = RoundedCornerShape(12.dp)
-            ) { Text("生成并复制链接") }
+            DialogPrimaryButton(
+                text = "生成并复制链接",
+                onClick = { onConfirm(password.trim(), expireChoice) }
+            )
         }
     ) {
         Text("有效期", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MutedText)
@@ -618,7 +631,7 @@ fun LocalTreePickerDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                if (entry.isDirectory) Icons.Outlined.Folder else Icons.Outlined.InsertDriveFile,
+                                if (entry.isDirectory) Icons.Outlined.Folder else Icons.AutoMirrored.Outlined.InsertDriveFile,
                                 null,
                                 tint = if (entry.isDirectory) MaterialTheme.colorScheme.primary else MutedText,
                                 modifier = Modifier.size(18.dp)
@@ -743,18 +756,17 @@ fun LocalTreePickerDialog(
         confirmButton = {
             // 文件夹模式没勾选任何行时，默认选中「当前所在文件夹」。
             val ready = selected.isNotEmpty() || mode == TreePickerMode.FOLDER
-            TextButton(
+            DialogTextButton(
+                text = if (mode == TreePickerMode.FILE && selected.size > 1) {
+                    "选择 ${selected.size} 个"
+                } else "选择",
                 enabled = ready,
                 onClick = {
                     if (selected.isNotEmpty()) onConfirm(selected.toList()) else onConfirm(listOf(path))
                 }
-            ) {
-                Text(
-                    if (mode == TreePickerMode.FILE && selected.size > 1) "选择 ${selected.size} 个" else "选择"
-                )
-            }
+            )
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        dismissButton = { DialogTextButton(text = "取消", onClick = onDismiss) }
     )
 }
 

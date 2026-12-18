@@ -24,7 +24,9 @@ internal fun resolvePageMotion(
     stack: PageStack,
     key: String,
     /** 非空表示这是一次跳转：按这条完整层级链重建页面栈，保证进/出方向一致。 */
-    chain: List<String>? = null
+    chain: List<String>? = null,
+    /** 底栏实际显示顺序（用户可在设置里重排）：左右的判定按这个顺序，不按枚举顺序。 */
+    tabOrder: List<TabKey> = TabKey.entries
 ): PageMotionKind {
     if (!chain.isNullOrEmpty()) {
         stack.replaceChain(chain)
@@ -47,9 +49,20 @@ internal fun resolvePageMotion(
         stack.reset(key)
         return PageMotionKind.Back
     }
-    if (previous != null && previous != key && fromTab != null && toTab != null) {
+    // 只有**跨栏**才是底栏平移。同一栏内首页 ↔ 登录页（登录门 / 编辑连接）
+    // 也各自带 tab 前缀，若按底栏处理会被算成 Tab(toRight=false) 从左滑入——
+    // 登录成功后又从左边滑回来，看起来就和其它页面进/退方向不一致。
+    // 同一栏内的切换按普通页面走回退栈：进登录是前进、退出/登录成功回首页是返回。
+    if (previous != null && previous != key && fromTab != null && toTab != null && fromTab != toTab) {
         stack.reset(key)
-        return PageMotionKind.Tab(toRight = toTab.ordinal > fromTab.ordinal)
+        val fromIndex = tabOrder.indexOf(fromTab)
+        val toIndex = tabOrder.indexOf(toTab)
+        val toRight = if (fromIndex >= 0 && toIndex >= 0) {
+            toIndex > fromIndex
+        } else {
+            toTab.ordinal > fromTab.ordinal
+        }
+        return PageMotionKind.Tab(toRight = toRight)
     }
     stack.update(key)
     return if (stack.pop) PageMotionKind.Back else PageMotionKind.Forward

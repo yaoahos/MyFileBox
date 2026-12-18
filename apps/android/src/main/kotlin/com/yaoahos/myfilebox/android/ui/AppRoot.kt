@@ -42,8 +42,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Audiotrack
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Apps
@@ -52,17 +50,14 @@ import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -86,6 +81,9 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.Hyphens
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -108,6 +106,21 @@ import com.yaoahos.myfilebox.core.effectiveDefaultTab
 import com.yaoahos.myfilebox.core.remoteFullPath
 import com.yaoahos.myfilebox.android.ui.theme.semanticColors
 
+/**
+ * 透明状态栏 / 导航栏的设置只在 API 35 起被标记 deprecated，当前仍是最直接的
+ * 实现，换成全 edge-to-edge 会改变布局口径。这里集中一处并精确 suppress，
+ * 避免两处调用点各弹一条编译告警。
+ */
+@Suppress("DEPRECATION")
+private fun applySystemBars(activity: Activity, view: android.view.View, dark: Boolean) {
+    val window = activity.window
+    window.statusBarColor = android.graphics.Color.TRANSPARENT
+    window.navigationBarColor = android.graphics.Color.TRANSPARENT
+    val controller = WindowCompat.getInsetsController(window, view)
+    controller.isAppearanceLightStatusBars = !dark
+    controller.isAppearanceLightNavigationBars = !dark
+}
+
 @Composable
 fun MyFileBoxApp(viewModel: AppViewModel) {
     val state = viewModel.state
@@ -119,26 +132,13 @@ fun MyFileBoxApp(viewModel: AppViewModel) {
     val view = LocalView.current
     val context = LocalContext.current
     DisposableEffect(dark) {
-        val activity = context as? Activity
-        if (activity != null) {
-            val window = activity.window
-            window.statusBarColor = android.graphics.Color.TRANSPARENT
-            window.navigationBarColor = android.graphics.Color.TRANSPARENT
-            val controller = WindowCompat.getInsetsController(window, view)
-            controller.isAppearanceLightStatusBars = !dark
-            controller.isAppearanceLightNavigationBars = !dark
-        }
+        (context as? Activity)?.let { applySystemBars(it, view, dark) }
         onDispose { }
     }
     // BottomSheet / Dialog 会另起窗口覆盖 appearance，再 apply 一次以覆盖它们。
     LaunchedEffect(dark) {
         val activity = context as? Activity ?: return@LaunchedEffect
-        val window = activity.window
-        window.statusBarColor = android.graphics.Color.TRANSPARENT
-        window.navigationBarColor = android.graphics.Color.TRANSPARENT
-        val controller = WindowCompat.getInsetsController(window, view)
-        controller.isAppearanceLightStatusBars = !dark
-        controller.isAppearanceLightNavigationBars = !dark
+        applySystemBars(activity, view, dark)
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -347,7 +347,10 @@ fun MyFileBoxApp(viewModel: AppViewModel) {
     MyFileBoxTheme(
         accent = state.prefs.theme.accent,
         dynamic = state.prefs.theme.dynamic,
-        darkTheme = dark
+        darkTheme = dark,
+        accentAdjustEnabled = state.prefs.theme.accentAdjustEnabled,
+        accentSaturation = state.prefs.theme.accentSaturation,
+        accentBrightness = state.prefs.theme.accentBrightness
     ) {
         CompositionLocalProvider(LocalRemoteThumbLoader provides thumbLoader) {
         Scaffold(
@@ -450,24 +453,20 @@ fun MyFileBoxApp(viewModel: AppViewModel) {
             }
             AlertDialog(
                 onDismissRequest = viewModel::cancelDelete,
-                title = { Text("删除确认") },
+                title = { Text("删除确认", fontWeight = FontWeight.Bold) },
                 text = { Text(deleteText) },
-                confirmButton = {
-                    TextButton(onClick = viewModel::confirmDelete) { Text("删除", color = MaterialTheme.colorScheme.error) }
-                },
-                dismissButton = { TextButton(onClick = viewModel::cancelDelete) { Text("取消") } }
+                confirmButton = { DialogTextButton(text = "删除", onClick = viewModel::confirmDelete, destructive = true) },
+                dismissButton = { DialogTextButton(text = "取消", onClick = viewModel::cancelDelete) }
             )
         }
         val pendingConnection = state.pendingDeleteConnection?.let { id -> state.connections.firstOrNull { it.id == id } }
         if (pendingConnection != null) {
             AlertDialog(
                 onDismissRequest = viewModel::cancelDelete,
-                title = { Text("删除网络位置") },
+                title = { Text("删除网络位置", fontWeight = FontWeight.Bold) },
                 text = { Text("确定删除「${pendingConnection.name}」吗？只会删除 App 中保存的连接配置，不会删除服务器文件。") },
-                confirmButton = {
-                    TextButton(onClick = viewModel::confirmDeleteConnection) { Text("删除", color = MaterialTheme.colorScheme.error) }
-                },
-                dismissButton = { TextButton(onClick = viewModel::cancelDelete) { Text("取消") } }
+                confirmButton = { DialogTextButton(text = "删除", onClick = viewModel::confirmDeleteConnection, destructive = true) },
+                dismissButton = { DialogTextButton(text = "取消", onClick = viewModel::cancelDelete) }
             )
         }
         state.detailFile?.let { file ->
@@ -481,14 +480,12 @@ fun MyFileBoxApp(viewModel: AppViewModel) {
                     Text("安装「${file.name}」需要允许 MyFileBox 安装未知来源应用。是否前往系统设置开启？")
                 },
                 confirmButton = {
-                    TextButton(onClick = {
+                    DialogTextButton(text = "去开启", recommended = true, onClick = {
                         // 关掉自己的弹窗，再跳到系统授权页；回来时自动继续安装。
                         viewModel.requestInstallPermission()
-                    }) { Text("去开启") }
+                    })
                 },
-                dismissButton = {
-                    TextButton(onClick = viewModel::dismissInstallPrompt) { Text("取消") }
-                }
+                dismissButton = { DialogTextButton(text = "取消", onClick = viewModel::dismissInstallPrompt) }
             )
         }
         state.updateInfo?.let { info ->
@@ -525,8 +522,7 @@ fun MyFileBoxApp(viewModel: AppViewModel) {
                         if (info.apkUrl.isBlank()) {
                             Text(
                                 "这条发布没有附带安装文件，请到发布页手动下载。",
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
+                                style = wrapAnywhereStyle(fontSize = 12.sp, lineHeight = 17.sp),
                                 color = MutedText,
                                 modifier = Modifier.padding(top = 10.dp)
                             )
@@ -564,7 +560,8 @@ fun MyFileBoxApp(viewModel: AppViewModel) {
                         // 这条发布没有附带 .apk 资产：按钮以前是静默 disabled，
                         // 用户看到「发现新版本」却点不动、也没有任何说明。
                         // 改成直接去发布页，路走得通。
-                        TextButton(
+                        DialogTextButton(
+                            text = "打开发布页",
                             enabled = !state.updateDownloading,
                             onClick = {
                                 runCatching {
@@ -575,17 +572,16 @@ fun MyFileBoxApp(viewModel: AppViewModel) {
                                     )
                                 }
                             }
-                        ) { Text("打开发布页") }
+                        )
                     } else {
-                        TextButton(
+                        DialogTextButton(
+                            text = if (state.updateDownloading) "下载中…" else "立即更新",
                             enabled = !state.updateDownloading,
                             onClick = viewModel::downloadUpdate
-                        ) { Text(if (state.updateDownloading) "下载中…" else "立即更新") }
+                        )
                     }
                 },
-                dismissButton = {
-                    TextButton(onClick = viewModel::dismissUpdateDialog) { Text("稍后") }
-                }
+                dismissButton = { DialogTextButton(text = "稍后", onClick = viewModel::dismissUpdateDialog) }
             )
         }
         if (state.updateLogOpen) {
@@ -648,18 +644,20 @@ fun MyFileBoxApp(viewModel: AppViewModel) {
                             }
                         }
                         // 列表末尾入口：更早的版本去 Releases 页看（规范 5.5）。
+                        // 用户 2026-12-18：这里用主题色纯文字即可，不要动作按钮的底色。
                         if (state.updateLogNotes.isNotEmpty()) {
-                            TextButton(
+                            DialogPlainButton(
+                                text = "查看更早的版本",
                                 onClick = {
                                     runCatching {
                                         uriHandler.openUri(com.yaoahos.myfilebox.android.update.GitHubUpdater.RELEASES_PAGE)
                                     }
                                 }
-                            ) { Text("查看更早的版本") }
+                            )
                         }
                     }
                 },
-                confirmButton = { TextButton(onClick = viewModel::closeUpdateLog) { Text("关闭") } }
+                confirmButton = { DialogTextButton(text = "关闭", onClick = viewModel::closeUpdateLog) }
             )
         }
         state.openWith?.let { file ->
@@ -719,6 +717,8 @@ private fun FileDetailDialog(file: FileEntry, vm: AppViewModel, onDismiss: () ->
     // 网络文件的「完整路径」要带协议和主机：SMB / FTP / SFTP 的 FileEntry.path 只有
     // 相对路径（SMB 连主机名都没有），照原样显示既看不出是哪台机器，复制出去也用不了。
     val browser = vm.state.browser
+    // 详情可能来自目录页或搜索页：两处上下文决定是否隐藏群晖 / 网络文件夹的「大小」行。
+    val detailCtx = browser?.ctx ?: vm.state.search?.ctx
     val netConnection = vm.state.connections.firstOrNull { it.id == browser?.netId }
     val fullPath = if (browser?.ctx == FileContext.NET) {
         remoteFullPath(file.path, netConnection)
@@ -753,13 +753,18 @@ private fun FileDetailDialog(file: FileEntry, vm: AppViewModel, onDismiss: () ->
                     .verticalScroll(rememberScrollState())
             ) {
                 Text(
+                    // 英文长文件名也要能按字符断（零宽断点，复制仍是原文）。
                     file.name,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    lineHeight = 18.sp
+                    style = wrapAnywhereStyle(fontSize = 13.sp, lineHeight = 18.sp),
+                    fontWeight = FontWeight.SemiBold
                 )
                 DetailRow("类型", if (file.isFolder) "文件夹" else fileKindLabel(file.kind))
-                DetailRow("大小", if (file.isFolder) "${file.childCount} 项" else file.sizeLabel.ifBlank { "—" })
+                // 群晖 / 网络目录列表不带文件夹的子项数量（childCount 恒为 0），
+                // 显示「大小 0 项」是假信息；这两端的文件夹直接不显示「大小」行。
+                // 本地文件夹仍显示子项数量（用户 2026-12-17）。
+                if (!(file.isFolder && (detailCtx == FileContext.SYNO || detailCtx == FileContext.NET))) {
+                    DetailRow("大小", if (file.isFolder) "${file.childCount} 项" else file.sizeLabel.ifBlank { "—" })
+                }
                 // 详情里日期与时间都给全：列表为了省地方只显示其中一段，
                 // 到了详情页再省就查不清到底是哪个时间点。
                 DetailRow("修改时间", if (file.modified > 0) LocalRepository.formatFull(file.modified) else file.timeLabel.ifBlank { "—" })
@@ -769,46 +774,31 @@ private fun FileDetailDialog(file: FileEntry, vm: AppViewModel, onDismiss: () ->
                     vm.copyToClipboard(fullPath, "路径")
                     copied = true
                 })
-                HorizontalDivider(
-                    Modifier.padding(top = 4.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                )
-                // 传输规则默认折叠，点一下展开、再点收回，与上面路径行同样的强调色文字。
-                var rulesExpanded by remember { mutableStateOf(false) }
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable { rulesExpanded = !rulesExpanded }
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "传输规则",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Icon(
-                        if (rulesExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                        null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
-                if (rulesExpanded) {
-                    Text(
-                        "同一端内可以复制、移动后到目标文件夹粘贴；本地与群晖 / 网络之间请用上传或下载。",
-                        fontSize = 12.sp,
-                        color = MutedText,
-                        lineHeight = 17.sp
-                    )
-                }
+                // 用户 2026-12-17：「去除弹窗中的传输规则和分隔线」。
+                // 这里原本有一条 HorizontalDivider + 可折叠的「传输规则」区块，
+                // 整段已删除 —— 详情弹窗只列文件属性，不再夹教学文案。
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
+        confirmButton = { DialogTextButton(text = "关闭", onClick = onDismiss) }
     )
 }
 
+/**
+ * 详情弹窗的一行：**左标签 + 右值**（保持原来的布局，不改结构）。
+ *
+ * 用户 2026-12-15 明确否掉了「标签在上、值在下」的两行方案：
+ * 「没让你把标题和情况换行，都还原回去」。确实如此 —— 那个改动把
+ * 「类型 / 大小 / 修改时间」这类本可以单行的字段也拆成了两行，
+ * 弹窗高度凭空多出一倍，而且标签与值不再同行，读起来要上下扫。
+ *
+ * 这里只做两件事，不碰布局：
+ *  · 标签保持单行（`maxLines = 1`，不参与断行）；
+ *  · 值按全局口径换行（[wrapAnywhereStyle]：铺满即断、标点不落行首）。
+ *
+ * 值确实只能在半宽里换行——但这是「左标签 + 右值」这种版式的固有结果，
+ * 不是断行策略的问题。用户在详情里要的是**规则一致**（铺满才断），
+ * 而不是把版式改掉。
+ */
 @Composable
 private fun DetailRow(label: String, value: String, onClick: (() -> Unit)? = null) {
     Row(
@@ -818,10 +808,20 @@ private fun DetailRow(label: String, value: String, onClick: (() -> Unit)? = nul
             .then(if (onClick != null) Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick) else Modifier)
             .padding(vertical = 5.dp)
     ) {
-        Text(label, fontSize = 12.sp, color = MutedText, modifier = Modifier.widthIn(min = 64.dp))
         Text(
-            value.ifBlank { "—" },
+            label,
             fontSize = 12.sp,
+            color = MutedText,
+            // 标签绝不换行：它是字段名，不是内容。
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(min = 64.dp)
+        )
+        Text(
+            // 路径 / URL 这类长串里英文与数字没有断点，插零宽断点后才能按字符换。
+            value.ifBlank { "—" },  
+            // 全局口径：铺满整行才换行，且标点不落行首（见 [FILL_FIRST_LINE_BREAK]）。
+            style = wrapAnywhereStyle(fontSize = 12.sp, lineHeight = 17.sp),
             modifier = Modifier.weight(1f).padding(start = 10.dp)
         )
     }
@@ -962,7 +962,7 @@ private fun OpenWithDialog(
                 } else if (apps.isEmpty()) {
                     Text(
                         "没有找到能直接打开该文件的应用，可以试试下面的系统选择器。",
-                        fontSize = 12.sp,
+                        style = wrapAnywhereStyle(fontSize = 12.sp),
                         color = MutedText,
                         lineHeight = 17.sp,
                         modifier = Modifier.padding(vertical = 8.dp)
@@ -1041,7 +1041,7 @@ private fun OpenWithDialog(
                 if (miui && apps.isNotEmpty()) {
                     Text(
                         "首次用某个应用打开时，系统可能询问「启动应用」，选择「始终允许」后不再提示。",
-                        fontSize = 11.sp,
+                        style = wrapAnywhereStyle(fontSize = 11.sp),
                         color = MutedText,
                         lineHeight = 16.sp,
                         modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)

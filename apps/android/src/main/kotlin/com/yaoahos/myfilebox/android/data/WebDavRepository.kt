@@ -84,11 +84,6 @@ class WebDavRepository(
      */
     fun test(connection: NetworkConnection): Boolean {
         val root = base(connection)
-        android.util.Log.d(
-            "MFB-DAV",
-            "test 入参 host=${connection.host} port=${connection.port} path=${connection.path} " +
-                "secure=${connection.secure} -> base=$root"
-        )
         val attempts = listOf(
             Triple(root.trimEnd('/') + "/", false, false),   // 目录 URL + Depth: 0（最标准）
             Triple(root.trimEnd('/'), false, false),          // 不带结尾斜杠 + Depth: 0
@@ -115,11 +110,6 @@ class WebDavRepository(
                     lastCode = resp.code
                     // 500 时把服务端返回的片段带上，用户能看出是地址错还是服务端不支持。
                     lastBody = resp.body?.string().orEmpty().trim()
-                    android.util.Log.d(
-                        "MFB-DAV",
-                        "PROPFIND $url depth=${if (depthOne) 1 else 0} emptyBody=$emptyBody -> ${resp.code} " +
-                            "server=${resp.header("Server")} body=${lastBody.take(200)}"
-                    )
                     resp.code
                 }
             }.getOrElse { e ->

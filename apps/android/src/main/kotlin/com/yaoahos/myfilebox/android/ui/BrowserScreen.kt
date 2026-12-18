@@ -34,18 +34,21 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.NoteAdd
+import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Cloud
@@ -56,7 +59,7 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.FolderZip
@@ -68,10 +71,9 @@ import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
-import androidx.compose.material.icons.outlined.Sort
+import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StarBorder
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.OutlinedTextField
@@ -80,7 +82,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.outlined.DriveFolderUpload
 import androidx.compose.material.icons.outlined.Upload
-import androidx.compose.material.icons.outlined.ViewList
+import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -90,7 +92,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -99,6 +100,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -116,6 +118,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yaoahos.myfilebox.android.data.CloudRestoreMarks
 import com.yaoahos.myfilebox.android.data.filterSummary
 import com.yaoahos.myfilebox.android.data.itemMatchesFilter
 import com.yaoahos.myfilebox.core.FileEntry
@@ -160,10 +163,13 @@ internal fun breadcrumbIndices(trail: List<BrowserState>): List<Int> {
     if (trail.isEmpty()) return emptyList()
     val boundary = trail.indexOfLast { it.isVirtualPage() }
     if (boundary < 0) return trail.indices.toList()
+    // 停在虚拟页本身（收藏 / 分类）时只展示它自己；从虚拟页进入真实目录后，
+    // 把虚拟页作为面包屑的第一层带上（用户 2026-12-18：本地文件>收藏、群晖文件>收藏
+    // 等进入文件夹时，面包屑也要带上这些层）。虚拟页之前的旧目录链仍不显示。
     return if (boundary == trail.lastIndex) {
         listOf(boundary)
     } else {
-        (boundary + 1..trail.lastIndex).toList()
+        (boundary..trail.lastIndex).toList()
     }
 }
 
@@ -171,13 +177,34 @@ internal fun breadcrumbIndices(trail: List<BrowserState>): List<Int> {
 @Composable
 fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
     val browser = state.browser ?: return
+    // 换排序后整页条目会重排，保留旧滚动位置会让用户停在一批完全不熟悉的内容上。
+    //
+    // **排序键/方向必须参与 `remember` 的键。**
+    // 早先是 `rememberLazyListState()`（无键，跨排序复用同一个状态）再靠
+    // `LaunchedEffect` 里 `scrollToItem(0)` 回顶 —— 但 Lazy 在数据重排后会按 key
+    // 把「原来那一条」的锚点恢复回来，这次恢复与回顶落在同一帧、并且总在后面，
+    // 于是回顶被覆盖，用户看到的就是「切换排序时不会切到顶部」。
+    // 把排序纳入键后，排序一变就拿到一个**全新的状态对象**（偏移天然为 0），
+    // 不存在旧锚点可恢复，也就不需要任何补救性的滚动。
+    val sortTabKey = when (browser.ctx) {
+        FileContext.LOCAL -> "local"
+        FileContext.SYNO -> "syno"
+        FileContext.NET -> "net"
+    }
+    val sortKeyNow = vm.sortKeyFor(sortTabKey)
+    val sortDirNow = vm.sortDirFor(sortTabKey)
+    // **列表 / 宫格的滚动状态以「排序键 + 方向」为 remember 键。**
+    // 排序一变就构造全新状态（首项下标 0），旧锚点无从恢复，自然回到顶部；
+    // 切换宫格/列表不会重置，因为两者共用同一对键。
+    // 宫格与列表都改用网格容器（列数按屏宽自适应），各需一个独立的 LazyGridState。
+    // 同样以「排序键 + 方向」为 remember 键：排序一变就换新状态，天然回顶。
+    val gridState = remember(sortKeyNow, sortDirNow) { LazyGridState(0, 0) }
+    val listGridState = remember(sortKeyNow, sortDirNow) { LazyGridState(0, 0) }
     // 当前目录是不是「从搜索结果的一条结果点进来的」。
     // searchDrillPath 由 openSearchResult / openSearchResultFolder 打在搜索态上，
     // 只在钻取期间非空；用户从目录一层层返回、退回搜索页时它会被清空。
     // 面包屑据此把首段换成「本地搜索 / 群晖搜索」（见下面 moduleLabel）。
     val drilledFromSearch = state.search?.searchDrillPath?.isNotBlank() == true
-    // 跨端剪贴板提示默认只出现一次，用户可主动关掉；换一次剪贴板才重新出现。
-    var clipboardHintDismissed by remember(state.clipboard) { mutableStateOf(false) }
     var showMore by remember { mutableStateOf(false) }
     var showNewFolder by remember { mutableStateOf(false) }
     // 群晖 / 网络位置没有「新建文件夹」按钮，用 FAB 收拢「新建 / 上传」两个动作。
@@ -205,16 +232,9 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
     val bottomClearance = bottomBarClearance()
     val favoritesPage = browser.title == "收藏"
 
-    // 收藏页的条目来自不同目录，只显示名字会分不清「Temp」到底是哪个共享下的。
-    // 群晖显示完整父路径（/Backup），本地 / 网络只取末段，避免整条存储路径把行撑满。
-    fun favoriteSubtitle(file: FileEntry): String {
-        val parent = file.path.substringBeforeLast('/', "")
-        val label = when (browser.ctx) {
-            FileContext.SYNO -> parent.ifBlank { file.folder }
-            else -> parent.substringAfterLast('/').ifBlank { file.folder }
-        }
-        return listOf(label, file.timeLabel).filter { it.isNotBlank() }.joinToString(" · ")
-    }
+    // 收藏页副标题只保留时间：所在文件夹（父路径）不再显示（用户 2026-12-17：
+    // 「收藏中副标题也是，去除所在文件夹」，与回收站副标题同一口径）。
+    fun favoriteSubtitle(file: FileEntry): String = file.timeLabel
     val crumbTrail = state.browserStack + listOfNotNull(browser)
     // 清单 1（3.1.0）：所有文件不再给三点按钮，FileActionSheet 已删除；操作走长按多选。
     val rowShowMore = false
@@ -229,6 +249,23 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
     }
     // 全选按钮的状态按可见条目算：筛选生效时，勾选筛出来的那些就算「已全选」。
     val allSelected = shownItems.isNotEmpty() && state.selected.containsAll(shownItems.map { it.id })
+    // 「被系统相册云备份放回来」的持久标记。订阅而不是读一次快照：
+    // 回填往往发生在删完十几秒后，那时页面还开着，标记到达要能立刻出感叹号。
+    val restoredMarks by CloudRestoreMarks.marks.collectAsStateWithLifecycle()
+    // 点感叹号要解释的那一条（不弹模态提示，只在用户主动点开时说明来由）。
+    var restoredInfo by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    // 图片 / 视频分类里，被恢复的条目**置顶**且不吃排序影响（与 MyPurePlayer 一致）：
+    // 它们「现在同时存在两份」，是需要马上处理的那几条，排在列表中间会被随手滑过去。
+    // 置顶组内部仍按当前排序规则排（partition 保留原有相对顺序）。
+    val orderedItems = remember(shownItems, restoredMarks, browser.localCategory) {
+        val category = browser.localCategory
+        if (category != "图片" && category != "视频") shownItems
+        else {
+            val (marked, others) = shownItems.partition { restoredMarks.containsKey(it.path) }
+            marked + others
+        }
+    }
     // 「最近」分类按具体日期分区、按分组懒加载：默认最近 3 组，滚到底再加载更早（清单 13）。
     val dateGroups = remember(shownItems) { recentFileGroups(shownItems) }
     var dateGroupsVisible by remember(shownItems) { mutableStateOf(3) }
@@ -278,14 +315,18 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                 // 只用 heightIn(min) 挡不住 48dp 的 IconButton（48 > 44），普通态行高
                 // 会被撑到 48dp，选择态回落 44dp，一进选择整条标题栏就矮 4dp。
                 // 现在内容高度固定、子控件也统一 40dp，两种状态逐像素一致。
-                Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 14.dp),
+                // 下限 44dp、不再钉死：钉死后标题行高只能是 44dp，而
+                // 「19sp 标题 + 20dp 面包屑」实际渲染高度超过 44dp（字体行框大于 lineHeight），
+                // 面包屑第二行会被裁掉下半截（用户 2026-12-18：面包屑显示不全被挡住）。
+                // 两态内容结构一致（标题 + 面包屑都显示），高度仍相同，不会跳动。
+                Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Start
             ) {
                 CircleBackButton(
                     onClick = { if (selecting) vm.clearSelection() else vm.backFromBrowser() },
                     label = if (selecting) "退出选择" else "返回",
-                    icon = if (selecting) Icons.Outlined.Close else Icons.Outlined.ArrowBack
+                    icon = if (selecting) Icons.Outlined.Close else Icons.AutoMirrored.Outlined.ArrowBack
                 )
                 Column(Modifier.weight(1f).padding(start = 11.dp)) {
                     Text(
@@ -321,9 +362,9 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                         // 拆出来就成了「网络存储 › 网络文件 › 我的群晖 › WebDAV」——结构层、模块名、
                         // 协议全混在一条线上，而且中间那几段点了也回不去。
                         //
-                        // 收藏页与分类页是集合快照，不是目录：它们只作为「返回目标」留在栈里，
-                        // 不进面包屑，否则从收藏点进 /photo/2026/旅行 会显示成「收藏 › 2026 › 旅行」。
-                        // 当前页本身是虚拟页时仍要显示，不然停在收藏页会只剩一个模块名。
+                        // 收藏页与分类页是集合快照，不是目录：它们只作为「返回目标」留在栈里。
+                        // 现在是「从收藏 / 分类进入文件夹时把入口也带上」：面包屑显示
+                        // 「本地文件 › 收藏 › 子层…」，入口之前的旧目录链仍不进入（用户 2026-12-18）。
                         val visibleIndices = breadcrumbIndices(crumbTrail)
                         val trail = visibleIndices.map { crumbTrail[it].title }
                             // 单层页面且标题与模块名相同时只留一层，避免「本地文件 › 本地文件」。
@@ -352,7 +393,9 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                         Box(
                             Modifier
                                 .size(40.dp)
-                                .pressScale(pasteInteraction)
+                                // 按钮按压必须给淡片（用户 2026-12-17：「点击按钮时没有触感亮片」）：
+                                // 纯 pressScale 在 40dp 图标按钮上只缩 2dp，肉眼几乎读不出。
+                                .pressFeedback(pasteInteraction, radius = 20.dp, pressedScale = 0.94f)
                                 .combinedClickable(
                                     interactionSource = pasteInteraction,
                                     indication = null,
@@ -367,11 +410,6 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                    }
-                    val sortTabKey = when (browser.ctx) {
-                        FileContext.LOCAL -> "local"
-                        FileContext.SYNO -> "syno"
-                        FileContext.NET -> "net"
                     }
                     // 「最近」是按日期分区的时间流，排序与它无关，这里不提供排序入口。
                     if (!browser.groupByDate) {
@@ -395,7 +433,7 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                         modifier = Modifier.size(40.dp)
                     ) {
                         Icon(
-                            if (vm.viewModeFor(browser.ctx) == "grid") Icons.Outlined.ViewList else Icons.Outlined.GridView,
+                            if (vm.viewModeFor(browser.ctx) == "grid") Icons.AutoMirrored.Outlined.ViewList else Icons.Outlined.GridView,
                             if (vm.viewModeFor(browser.ctx) == "grid") "列表" else "宫格",
                             tint = if (!selecting) MaterialTheme.colorScheme.onSurface
                             else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
@@ -424,7 +462,17 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                 // 「最近」固定按时间倒序（按日期分区），排序偏好对它不生效，
                 // 显示「名称 · 升序」会自相矛盾。
                 if (!browser.groupByDate) {
-                    Text(sortLabel(state.prefs.sortKey, state.prefs.sortDir), fontSize = 12.sp, color = MutedText)
+                    // 必须显示当前页所属底栏的排序偏好：早先读全局 sortKey/sortDir，
+                    // 群晖/网络页会显示本地的排序（「名称·升序」），与实际列表不一致。
+                    val labelTabKey = when (browser.ctx) {
+                        FileContext.LOCAL -> "local"
+                        FileContext.SYNO -> "syno"
+                        FileContext.NET -> "net"
+                    }
+                    Text(
+                        sortLabel(vm.sortKeyFor(labelTabKey), vm.sortDirFor(labelTabKey)),
+                        fontSize = 12.sp, color = MutedText
+                    )
                 }
             }
             // 筛选到 0 项时不再显示这条：页面中央的空状态已经写明筛选条件并给了
@@ -475,7 +523,7 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                             state.loading -> "正在重新连接…"
                             else -> "网络已变化，请刷新后重试"
                         },
-                        fontSize = 12.sp,
+                        style = wrapAnywhereStyle(fontSize = 12.sp),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -494,47 +542,9 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                     }
                 }
             }
-            // 「最近 / 收藏」是展示视图，本来就不能粘贴，别再挂「只能同一端内粘贴」——
-            // 那句话会让用户以为换个端就能贴进来。
-            if (!selecting && state.clipboard != null && !vm.canPasteHere() &&
-                !vm.browserIsVirtual() && !clipboardHintDismissed
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        if (vm.isPasteSourceHere()) "${vm.clipboardLabel()} · 已在来源目录，换个位置再粘贴"
-                        else "${vm.clipboardLabel()} · 只能在同一端内粘贴，跨端请用上传 / 下载",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        "取消",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier
-                            .clickable {
-                                vm.cancelClipboard()
-                                clipboardHintDismissed = true
-                            }
-                            .padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
-                    )
-                    IconButton(
-                        onClick = { clipboardHintDismissed = true },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            Icons.Outlined.Close, "关闭提示",
-                            tint = MutedText,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            }
+            // 能否粘贴只看顶栏有没有主题色粘贴按钮（vm.canPasteHere()）：
+            // 复制 / 移动后返回来源目录时不再闪一句「不能粘贴到原目录」——
+            // 那行字既重复又打断导航，按钮的有无已把状态说清楚（用户 2026-12-18）。
             Box(Modifier.weight(1f)) {
                 if (shownItems.isEmpty() && !state.loading) {
                     val readFailed = !state.localAccess && browser.ctx == FileContext.LOCAL
@@ -557,8 +567,7 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                         )
                         favoritesPage -> EmptyState(
                             icon = Icons.Outlined.StarBorder,
-                            title = "还没有收藏",
-                            message = "长按文件即可收藏"
+                            title = "还没有收藏"
                         )
                         // 目录还没读到：说明原因并给出重试入口，
                         // 不要显示「这个文件夹是空的」——那会让用户以为文件没了。
@@ -589,7 +598,9 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                     }
                 } else if (vm.viewModeFor(browser.ctx) == "grid") {
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
+                        state = gridState,
+                        // 列数按屏宽自适应（手机 4 列、平板 5~7 列），口径见 [mediaGridColumns]。
+                        columns = mediaGridColumns(),
                         contentPadding = PaddingValues(
                             start = 16.dp, end = 16.dp, top = 8.dp,
                             // 底部必须留出「悬浮操作栏 / 底栏」的完整高度。
@@ -606,7 +617,7 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "header-$label") {
                                     RecentGroupHeader(label)
                                 }
-                                items(files, key = { it.id }) { file ->
+                                gridItems(files, key = { it.id }) { file ->
                                     FileGridCard(
                                         file = file,
                                         selected = file.id in state.selected, selecting = selecting,
@@ -614,7 +625,9 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                                             if (selecting) { if (canSelect) vm.toggleSelected(file) } else vm.requestOpen(file)
                                         },
                                         onLongClick = { if (canSelect) vm.toggleSelected(file) },
-                                        onMore = null
+                                        onMore = null,
+                                        restoredMark = restoredMarks.containsKey(file.path),
+                                        onRestoredMarkClick = { restoredInfo = file.path }
                                     )
                                 }
                             }
@@ -631,7 +644,7 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                                 }
                             }
                         } else {
-                            items(shownItems, key = { it.id }) { file ->
+                            gridItems(orderedItems, key = { it.id }) { file ->
                                 if (file.isFolder) {
                                     BrowserFolderTile(
                                         name = file.name,
@@ -656,23 +669,35 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                                             if (selecting) { if (canSelect) vm.toggleSelected(file) } else vm.requestOpen(file)
                                         },
                                         onLongClick = { if (canSelect) vm.toggleSelected(file) },
-                                        onMore = null
+                                        onMore = null,
+                                        restoredMark = restoredMarks.containsKey(file.path),
+                                        onRestoredMarkClick = { restoredInfo = file.path }
                                     )
                                 }
                             }
                         }
                     }
                 } else {
-                    LazyColumn(
+                    // 列表模式同样按屏宽自适应：手机单列，平板 2~3 列。
+                    // 容器从 LazyColumn 换成 LazyVerticalGrid（列数由 [listColumns] 决定），
+                    // 手机下等价于单列，视觉与改动前完全一致。
+                    LazyVerticalGrid(
+                        state = listGridState,
+                        columns = listColumns(),
                         contentPadding = PaddingValues(
                             start = 16.dp, end = 16.dp, top = 8.dp,
                             bottom = bottomClearance
-                        )
-                    ) {
-                        if (browser.groupByDate) {
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {                        if (browser.groupByDate) {
                             dateGroups.take(dateGroupsVisible).forEach { (label, files) ->
-                                item(key = "header-$label") { RecentGroupHeader(label) }
-                                items(files, key = { it.id }) { file ->
+                                // 日期标题必须横跨整行：网格里默认只占一格，
+                                // 宽屏多列时会缩在左上角，看起来像「某个格子的标题」。
+                                item(
+                                    key = "header-$label",
+                                    span = { GridItemSpan(maxLineSpan) }
+                                ) { RecentGroupHeader(label) }
+                                gridItems(files, key = { it.id }) { file ->
                                     Column(Modifier.animateItem()) {
                                         FileRow(
                                             file = file,
@@ -682,7 +707,9 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                                             },
                                             onLongClick = { if (canSelect) vm.toggleSelected(file) },
                                             onMore = null,
-                                            showMore = false
+                                            showMore = false,
+                                            restoredMark = restoredMarks.containsKey(file.path),
+                                            onRestoredMarkClick = { restoredInfo = file.path }
                                         )
                                         FileListDivider()
                                     }
@@ -701,7 +728,7 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                                 }
                             }
                         } else {
-                            itemsIndexed(shownItems, key = { _, file -> file.id }) { index, file ->
+                            gridItemsIndexed(orderedItems, key = { _, file -> file.id }) { index, file ->
                                 Column(Modifier.animateItem()) {
                                 if (file.isFolder) {
                                     FolderListRow(
@@ -729,12 +756,14 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                                         onLongClick = { if (canSelect) vm.toggleSelected(file) },
                                         onMore = null,
                                         showMore = false,
+                                        restoredMark = restoredMarks.containsKey(file.path),
+                                        onRestoredMarkClick = { restoredInfo = file.path },
                                         onUnfavorite = if (favoritesPage && !selecting) {
                                             { vm.unfavorite(file) }
                                         } else null
                                     )
                                 }
-                                if (index != shownItems.lastIndex) FileListDivider()
+                                if (index != orderedItems.lastIndex) FileListDivider()
                                 }
                             }
                         }
@@ -776,7 +805,7 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
             SelectionActionBar(
                 actions = listOf(
                     SelectionAction(Icons.Outlined.ContentCopy, "复制", enabled = hasSelection) { vm.stageSelectedTransfer(TransferMode.COPY) },
-                    SelectionAction(Icons.Outlined.DriveFileMove, "移动", enabled = hasSelection) { vm.stageSelectedTransfer(TransferMode.MOVE) },
+                    SelectionAction(Icons.AutoMirrored.Outlined.DriveFileMove, "移动", enabled = hasSelection) { vm.stageSelectedTransfer(TransferMode.MOVE) },
                     SelectionAction(Icons.Outlined.Delete, "删除", enabled = hasSelection, danger = true) { vm.deleteSelected() },
                     SelectionAction(Icons.Outlined.MoreHoriz, "更多", enabled = hasSelection) { showMore = true }
                 ),
@@ -828,14 +857,15 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                         showMore = false
                         shareTarget = single
                     })
-                    if (vm.state.synoFavoriteSupported) {
-                        // 文件与文件夹均可收藏（文件记本机 key，文件夹同步官方接口）——清单 8。
-                        add(SelectionAction(
-                            if (allFavorited) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                            if (allFavorited) "取消收藏" else "收藏",
-                            enabled = chosen.isNotEmpty()
-                        ) { showMore = false; vm.favoriteSynoSelected() })
-                    }
+                    // 文件与文件夹均可收藏（文件记本机 key，文件夹在接口可用时同步官方收藏）。
+                    // 不再用 synoFavoriteSupported 挡住入口：那只是 DSM 官方接口能力探测，
+                    // 探测失败时本机收藏依然可用，用户要的「收藏按钮」必须一直在
+                    //（用户 2026-12-18：「群晖文件没有收藏的按钮」）。
+                    add(SelectionAction(
+                        if (allFavorited) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                        if (allFavorited) "取消收藏" else "收藏",
+                        enabled = chosen.isNotEmpty()
+                    ) { showMore = false; vm.favoriteSynoSelected() })
                 }
                 FileContext.NET -> {
                     add(SelectionAction(Icons.Outlined.Download, "下载") {
@@ -856,6 +886,15 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
             })
         }
         SelectionMoreSheet(actions = actions, onDismiss = { showMore = false })
+    }
+    // 点「被系统相册恢复」的感叹号后说明来由。用挂起在页面里的普通 Dialog：
+    // 回填常在删完十几秒后发生，那时用户已在别处操作，所以只在主动点击时出现。
+    restoredInfo?.let { path ->
+        CloudRestoredDialog(
+            path = path,
+            onDismiss = { restoredInfo = null },
+            onClear = { CloudRestoreMarks.clear(context, it) }
+        )
     }
     if (showCompress) {
         CompressDialog(
@@ -906,13 +945,14 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
             title = "新建文件夹",
             onDismiss = { showNewFolder = false },
             confirmButton = {
-                TextButton(
+                DialogTextButton(
+                    text = "创建",
                     enabled = newFolderName.isNotBlank(),
                     onClick = {
                         vm.createFolder(newFolderName)
                         showNewFolder = false
                     }
-                ) { Text("创建") }
+                )
             }
         ) {
             OutlinedTextField(
@@ -931,13 +971,14 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
             title = "新建文件",
             onDismiss = { showNewFile = false },
             confirmButton = {
-                TextButton(
+                DialogTextButton(
+                    text = "创建",
                     enabled = newFileName.isNotBlank(),
                     onClick = {
                         vm.createFile(newFileName)
                         showNewFile = false
                     }
-                ) { Text("创建") }
+                )
             }
         ) {
             OutlinedTextField(
@@ -954,7 +995,7 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
     if (showAddMenu) {
         val actions = buildList {
             // 清单 12（3.2.0）：菜单依次是 新建文件→新建文件夹→上传文件→上传文件夹。
-            add(SelectionAction(Icons.Outlined.NoteAdd, "新建文件") {
+            add(SelectionAction(Icons.AutoMirrored.Outlined.NoteAdd, "新建文件") {
                 showAddMenu = false
                 newFileName = ""
                 showNewFile = true
@@ -1048,7 +1089,7 @@ fun SortMenuButton(
             modifier = Modifier.size(40.dp)
         ) {
             Icon(
-                Icons.Outlined.Sort,
+                Icons.AutoMirrored.Outlined.Sort,
                 "排序",
                 // 置灰用 onSurface 的低透明度，而不是换一个图标：
                 // 图标一换尺寸就会差一两个 dp，选择态整条标题栏会跟着抖。
@@ -1107,7 +1148,12 @@ private fun FileGridCard(
     selecting: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onMore: (() -> Unit)? = null
+    onMore: (() -> Unit)? = null,
+    /** 见 [FileRow.restoredMark]：被系统相册云备份放回来过。 */
+    restoredMark: Boolean = false,
+    onRestoredMarkClick: (() -> Unit)? = null,
+    /** 见 [FileThumb.onRestoredMarkLongClick]：长按感叹号区转发到格子的长按。 */
+    onRestoredMarkLongClick: (() -> Unit)? = null
 ) {
     val interaction = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(10.dp)
@@ -1126,7 +1172,9 @@ private fun FileGridCard(
                         shape = shape
                     ) else Modifier
                 )
-                .pressScale(interaction)
+                // 与首页文件格（HomeFileTile）/文件夹格（BrowserFolderTile）同口径补亮片：
+                // 这里原先只有 pressScale，群晖/网络宫格里点文件没有色片反馈，只有极轻微缩放。
+                .pressFeedback(interaction, radius = 10.dp)
                 .combinedClickable(
                     interactionSource = interaction,
                     indication = null,
@@ -1136,29 +1184,42 @@ private fun FileGridCard(
                 .padding(horizontal = 2.dp, vertical = 3.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // 清单 6：文件与文件夹尺寸统一——固定 46dp 图标/缩略图区，与 BrowserFolderTile 同规格。
+            // 清单 6：文件与文件夹尺寸统一——固定图标/缩略图区，与 BrowserFolderTile 同规格。
+            // 尺寸按原版（v1.1.9）：盒子 46dp + 缩略图 42dp。
+            // 用户 2026-12-17：「宫格展示时标题与图标空隙过大，是放大了图标撑大的」——
+            // 此前被放大成 56/52，盒子高出 10dp，标题跟着被推远 10dp。现还原。
             Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) {
-                FileThumb(file = file, size = 42.dp, dark = useDark)
+                // 标记由 FileThumb 画在缩略图正中（替换视频播放三角），
+                // 不再额外叠一层角标：两者同占中心位，叠在一起谁都看不清。
+                FileThumb(
+                    file = file,
+                    size = 42.dp,
+                    dark = useDark,
+                    restoredMark = restoredMark,
+                    onRestoredMarkClick = onRestoredMarkClick,
+                    // 长按感叹号那一点照样进操作栏：标记不能挖走正中的长按热区。
+                    onRestoredMarkLongClick = onLongClick
+                )
             }
-            // 清单 2：文件名居中 + 行高与文件夹一致（14sp）。
+            // 文件名居中 + 行高与文件夹一致（11sp / 14sp）。
+            // 用户 2026-12-17：「网格标题固定 1 行截断」保持文件夹与文件样式一致；
+            // 字重也统一为 Medium（此前这里是 SemiBold，与文件夹格不同）。
+            // 用按字符断行：宫格列很窄，按词断行时「一个英文长词占满一行、
+            // 上一行只剩几个字符」的问题在窄格里最明显。
             Text(
+                // 英文长名在窄格里要有断点才能按字符换行。
                 file.name,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                minLines = 2,
+                style = wrapAnywhereStyle(fontSize = 11.sp, lineHeight = 14.sp),
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                lineHeight = 14.sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
             )
             FileMetaLine(file, Modifier.fillMaxWidth(), fontSize = 9.sp, grid = true)
         }
         if (selected) {
-            Icon(
-                Icons.Filled.CheckCircle,
-                "已选择",
-                tint = primary,
+            SelectedCheck(
                 modifier = Modifier.align(Alignment.TopEnd).padding(2.dp).size(17.dp)
             )
         }
@@ -1169,7 +1230,7 @@ private fun FileGridCard(
 private fun EmptyState(
     icon: ImageVector,
     title: String,
-    message: String,
+    message: String = "",
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null
 ) {
@@ -1190,13 +1251,15 @@ private fun EmptyState(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(top = 14.dp)
             )
-            Text(
-                message,
-                fontSize = 12.sp,
-                color = MutedText,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 6.dp)
-            )
+            if (message.isNotBlank()) {
+                Text(
+                    message,
+                    fontSize = 12.sp,
+                    color = MutedText,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
             if (actionLabel != null && onAction != null) {
                 TextButton(onClick = onAction, modifier = Modifier.padding(top = 8.dp)) {
                     Text(actionLabel, fontSize = 12.sp)
@@ -1392,9 +1455,9 @@ fun TransferSheet(state: MyFileBoxState, vm: AppViewModel) {
                         Button(
                             onClick = {
                                 val c = currentVal
-                                if (c != null && newFolderName.isNotBlank() &&
-                                    vm.createDirectoryAt(c, newFolderName)
-                                ) {
+                                // 本分支由 currentVal?.type == DestType.LOCAL 进入，
+                                // 编译器已能确定 c 非空，再判一次会报「恒真」。
+                                if (newFolderName.isNotBlank() && vm.createDirectoryAt(c, newFolderName)) {
                                     newFolderName = ""
                                     showNewFolder = false
                                     reloadToken++
@@ -1429,7 +1492,7 @@ fun TransferSheet(state: MyFileBoxState, vm: AppViewModel) {
                     modifier = Modifier.weight(1f).padding(start = 8.dp)
                 )
                 if (selectedTarget != null) {
-                    Icon(Icons.Filled.CheckCircle, "已选择", tint = primary, modifier = Modifier.size(18.dp))
+                    SelectedCheck(modifier = Modifier.size(18.dp))
                 }
             }
 

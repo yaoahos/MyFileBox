@@ -20,6 +20,7 @@ import com.yaoahos.myfilebox.android.data.BackupCrypto
 import com.yaoahos.myfilebox.android.data.BackupCryptoException
 import com.yaoahos.myfilebox.android.data.BackupError
 import com.yaoahos.myfilebox.android.data.CloudConfigFile
+import com.yaoahos.myfilebox.android.data.CloudRestoreMarks
 import com.yaoahos.myfilebox.android.data.ConfigBackup
 import com.yaoahos.myfilebox.android.data.ConfigCloudSync
 import com.yaoahos.myfilebox.android.data.ConfigSyncScheduler
@@ -791,6 +792,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     internal var relayUpgradeCooldownUntil: Long = 0L
 
     /**
+     * 已经在本网络下确认「QuickConnect 只给得出中继」的网络指纹。
+     *
+     * 升级尝试**登录成功但拿回的仍是中继**时记下当前指纹：同一网络下不再重试，
+     * 否则每次冷却（30 秒）结束都会重新登录一次——DSM 同一 session 名重登会打断
+     * 旧会话（错误码 107「会话被重复登录打断」），表现为群晖连接时不时重试、
+     * 进入文件夹偶发加载失败。切网时 [networkSignature] 变化（并在
+     * [notifyNetworkChanged] 里清掉本字段），下一次联网仍会重新尝试升级。
+     */
+    @Volatile
+    internal var relayUpgradeTriedOnSignature: String = ""
+
+    /** 当前会话已经用 [bootstrapSyno] 成功预热过：同一 sid 不再重复拉共享与卷。 */
+    internal var bootstrappedSid: String = ""
+
+    /**
      * 本次联网周期内是否还给「中转 → 局域网直连」留一次升级机会。
      *
      * 仅用于切网瞬间的加速判定，**不再是**升级的必要条件（见 [relayUpgradeCooldownUntil]）。
@@ -893,6 +909,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         // 「最近」先走媒体库索引，几百毫秒内就能出列表，不必等全盘扫描。
         refreshRecent()
+        // 「被系统相册云备份放回来」的标记：读盘一次，之后由 StateFlow 推送。
+        // 删除流程写标记时也要靠它已经加载过，否则本次进程内新写的标记读不到。
+        viewModelScope.launch { CloudRestoreMarks.load(getApplication()) }
         // 冷启动自动恢复群晖会话与网络位置状态，用户不用每次重开都重新建连接。
         restoreConnectionsOnLaunch()
         if (prefs.downloadFolder.isBlank()) {
@@ -916,16 +935,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         //
         // 这两件事都挪到后台：同步设置要解一次 Keystore（IPC），WorkManager.getInstance
         // 还会触发它自己的 DB 初始化——首帧根本用不到，放在 init 里只会拖慢冷启动。
+        // 自动同步**不再挂后台周期任务**（用户 2026-12-17：不允许拉起进程自启动）。
+        // 改为「打开应用时检查是否到期，到期就补一次」——关了几天再打开也只补一条。
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) { runCatching { syncStore.load() }.getOrDefault(state.sync) }
             state = state.copy(sync = loaded)
             withContext(Dispatchers.IO) {
+                // 先撤掉老版本可能留在系统里的周期任务（幂等，升级用户必须做这一步）。
+                runCatching { ConfigSyncScheduler.cancelLegacyWork(getApplication()) }
                 runCatching {
-                    ConfigSyncScheduler.apply(
+                    ConfigSyncScheduler.catchUpIfDue(
                         getApplication(),
-                        if (loaded.configured) loaded.autoHours else 0
+                        loaded,
+                        prefsStore,
+                        syncStore
                     )
                 }
+            }
+            // 补同步改了结果，重新读一次让设置页显示最新状态。
+            runCatching {
+                val refreshed = withContext(Dispatchers.IO) { syncStore.load() }
+                state = state.copy(sync = refreshed)
             }
         }
         registerNetworkCallback()
@@ -962,6 +992,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** 正在进行的自动恢复任务：同一时刻只允许一个，避免几条路径同时重登。 */
     internal var recoveryJob: kotlinx.coroutines.Job? = null
 
+    /**
+     * 正在进行的中继 → 局域网升级任务。
+     *
+     * 与 [recoveryJob] 分开：自愈是「端点已不可达必须救」，升级只是「让它更快」。
+     * 两者都不能并发（并发重登会互相踢 SID），但失败后的影响不同，所以各自有 job。
+     */
+    internal var relayUpgradeJob: kotlinx.coroutines.Job? = null
+
     internal var lastRecoveryAt = 0L
 
 
@@ -980,6 +1018,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * 改成令牌后：谁开的圈谁收，迟到的回调收不掉新一轮。
      */
     internal var refreshToken = 0
+
+    /**
+     * 群晖收藏变更序号。
+     *
+     * 收藏页的解析要跑多次网络请求（list + 每个路径的父目录 list），期间用户可能
+     * 已经点掉一条收藏。旧实现把过期解析结果直接写回 browser.items，于是
+     *「提示已取消、列表却还在，刷新又回来」。每次收藏变更都 +1；解析开始时记下
+     * 序号，写回状态前发现序号变了就丢弃这次陈旧结果。
+     */
+    internal var synoFavoriteMutationSeq = 0L
 
 
     /** 下拉刷新的硬兜底：任何路径漏收圈，到点一定收，图标不会永久停住。 */

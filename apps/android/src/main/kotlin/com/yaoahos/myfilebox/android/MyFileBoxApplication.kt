@@ -18,15 +18,23 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 把 WorkManager 的初始化从启动路径里摘出来。
+ * WorkManager 的初始化延后到第一次 `getInstance()`。
  *
- * manifest 里移除了 `WorkManagerInitializer`（它会在 ContentProvider 阶段打开
- * Room 数据库并重排所有任务，冷启动实测占掉可观的固定开销），改为由本类提供
- * [androidx.work.Configuration]。这样 `WorkManager.getInstance()` 第一次被调用时
- * 才真正初始化——目前只有「自动同步」用到它，而那条路径本来就在后台协程里。
+ * ## 现在的唯一用途是「撤销遗留任务」
+ *
+ * 用户 2026-12-17 要求「同步不允许拉起进程」，所以自动同步的周期任务已整体删除
+ * （见 `ConfigSyncScheduler`），改为「打开应用时判到期补一次」。
+ *
+ * 但**升级用户的机器上还留着老版本那条 `PeriodicWorkRequest`**：不显式取消，
+ * 系统仍会按老周期唤醒本应用——「不再后台同步」这个承诺就不成立。
+ * 取消它需要 `WorkManager.getInstance()`，因此这个 Provider 必须保留。
+ *
+ * manifest 里仍然移除 `WorkManagerInitializer`：它会在 ContentProvider 阶段打开
+ * Room 数据库并重排任务，占掉冷启动的固定开销。保留 Provider 后，
+ * `getInstance()` 第一次被调用（= 撤销遗留任务那一次）才真正初始化。
  *
  * 注意：必须实现 Provider，否则移除 initializer 后 `getInstance()` 会抛
- * IllegalStateException，自动同步会静默失效。
+ * IllegalStateException，撤销逻辑会静默失效、遗留任务就一直留着。
  */
 class MyFileBoxApplication : Application(), androidx.work.Configuration.Provider {
 

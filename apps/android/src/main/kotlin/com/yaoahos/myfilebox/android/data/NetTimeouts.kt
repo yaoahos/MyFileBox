@@ -14,7 +14,20 @@ internal object NetTimeouts {
     const val READ_SECONDS = 30L
     /** 切网窗口内的快速失败：宁可 4 秒报错让用户点刷新，也不干等原超时。 */
     const val QUICK_CONNECT_SECONDS = 4L
-    const val QUICK_READ_SECONDS = 12L
+
+    /**
+     * 切网窗口内的读超时。
+     *
+     * **不能压得太短。** 早先是 12 秒，直接把「进目录加载不出」变成了常态：
+     * 中继下的大目录（几千个文件的共享文件夹）本来就要十几到二十几秒，
+     * 12 秒必然超时；而超时又被归因成「网络切换」，于是提示重试、再点一次还是超时。
+     * 用户的原话是「时不时进入群晖文件就超时需要重试，有时甚至加载不出」。
+     *
+     * 连接阶段已经由 [QUICK_CONNECT_SECONDS] 兜住失败了（端点不可达 4 秒就有结论），
+     * 读阶段再压只会砍掉本来能成功的请求。这里取 24 秒：既明显小于常规 30 秒，
+     * 又留足中继下大目录的时间。
+     */
+    const val QUICK_READ_SECONDS = 24L
     /** FTP / SFTP / SMB 的控制通道读超时（毫秒，供只接受 int 的库使用）。 */
     const val CONTROL_READ_MILLIS = 30_000
 

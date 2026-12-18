@@ -149,7 +149,7 @@ class RecycleEntryTest {
         val item = readRecycleRoot(dir).single()
         assertEquals("bad0bad0bad0", item.id)
         assertTrue("坏索引应退回占位名而不是让条目消失：${item.name}", item.name.startsWith("恢复的文件_"))
-        assertEquals("坏索引要被重写成合法内容", 5, File(dir, "bad0bad0bad0.meta").readLines().size)
+        assertEquals("坏索引要被重写成合法内容", 6, File(dir, "bad0bad0bad0.meta").readLines().size)
     }
 
     @Test

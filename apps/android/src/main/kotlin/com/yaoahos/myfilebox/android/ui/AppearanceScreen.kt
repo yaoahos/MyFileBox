@@ -26,10 +26,12 @@ import androidx.compose.material.icons.outlined.Colorize
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
@@ -46,8 +49,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yaoahos.myfilebox.android.data.accentToHex
 import com.yaoahos.myfilebox.android.data.parseAccentHex
+import com.yaoahos.myfilebox.android.ui.theme.ACCENT_ADJUST_MAX
+import com.yaoahos.myfilebox.android.ui.theme.ACCENT_ADJUST_MIN
 import com.yaoahos.myfilebox.android.ui.theme.DynamicAccentState
 import com.yaoahos.myfilebox.android.ui.theme.LocalDynamicAccentState
+import com.yaoahos.myfilebox.android.ui.theme.LocalRawAccentColor
+import com.yaoahos.myfilebox.android.ui.theme.adjustAccentColor
 import com.yaoahos.myfilebox.android.ui.theme.wallpaperColorSupported
 import com.yaoahos.myfilebox.core.ThemeMode
 import java.util.Locale
@@ -59,6 +66,10 @@ import java.util.Locale
  * 明度差一档的邻居，保证相邻两格一眼能分辨，也不至于只有「蓝的黑的红的」三档。
  * 都是 Tailwind 500/600 级的中明度色，配白字或深字都够对比度——
  * 具体用哪个由 Theme.kt 的 readableOn() 按亮度自动判断。
+ *
+ * 2026-12-18：荧光青柠 lime-500 / 亮黄 yellow-500 在设置页的色块预览里偏刺眼，
+ * 换成同色相的 600 阶（更沉稳）。自选色现在原样作为 primary（不再经 toneForPrimary），
+ * 这里的 600 阶只决定色块本身的观感，不动其他 18 色。
  */
 internal val AccentPresets = listOf(
     0xFF1F6BFF, // 品牌蓝
@@ -68,8 +79,8 @@ internal val AccentPresets = listOf(
     0xFF0D9488, // 蓝绿
     0xFF10B981, // 翡翠
     0xFF22C55E, // 绿
-    0xFF84CC16, // 青柠
-    0xFFEAB308, // 黄
+    0xFF65A30D, // 青柠（沉稳版 lime-600：500 的荧光感在色块预览里偏刺眼）
+    0xFFCA8A04, // 黄（沉稳版 yellow-600：同上，色相不变）
     0xFFF59E0B, // 琥珀
     0xFFF97316, // 橙
     0xFFEA580C, // 深橙
@@ -146,21 +157,12 @@ fun AppearanceScreen(state: MyFileBoxState, vm: AppViewModel) {
             // ---------------------------------------------------------- 外观模式
             item {
                 SettingsSection("外观模式") {
-                    Column(Modifier.padding(12.dp)) {
-                        Text("界面深浅", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        SegmentedThemeMode(
-                            current = theme.mode,
-                            onSelect = vm::setThemeMode,
-                            modifier = Modifier.padding(top = 7.dp)
-                        )
-                        Text(
-                            "随系统深色模式自动切换。",
-                            fontSize = 12.sp,
-                            color = MutedText,
-                            lineHeight = 16.sp,
-                            modifier = Modifier.padding(top = 9.dp)
-                        )
-                    }
+                    // 用户 2026-12-18：外观模式去掉「界面深浅」小标题，
+                    // 三段选项本身已能说明用途，分区标题「外观模式」也够清楚。
+                    SegmentedThemeMode(
+                        current = theme.mode,
+                        onSelect = vm::setThemeMode
+                    )
                 }
             }
 
@@ -257,16 +259,15 @@ fun AppearanceScreen(state: MyFileBoxState, vm: AppViewModel) {
                             // 动过输入框就按输入里的颜色显示；输到一半（不足 6 位）退回生效色，
                             // 不会闪成一块灰。动态取色开着也一样——否则「输一个色看一眼」这个
                             // 最直接的动作失效，必须点「应用」才知道是什么颜色。
-                            val dynamicNow = theme.dynamic && dynamicSupported
                             val typed = if (customDirty) parseAccentHex(customHex)?.let { Color(it) } else null
-                            val preview = typed
-                                ?: if (dynamicNow) MaterialTheme.colorScheme.primary else Color(theme.accent)
+                            // 未输入时显示当前真正生效的主色（含动态取色与亮 / 饱和调节）。
+                            val preview = typed ?: MaterialTheme.colorScheme.primary
                             Box(
                                 Modifier
                                     .size(32.dp)
                                     .clip(AccentSwatchShape)
                                     .background(preview)
-                                    .border(1.dp, MaterialTheme.colorScheme.outline, AccentSwatchShape)
+                                    .border(1.dp, softControlOutlineColor(), AccentSwatchShape)
                             )
                             // 一行只放一个色值，输入框跟着压到 48dp：默认 56dp 的 Material 规格
                             // 在这一行里比旁边的色块高出一大截，看着像根柱子。
@@ -346,16 +347,105 @@ fun AppearanceScreen(state: MyFileBoxState, vm: AppViewModel) {
                 }
             }
 
+            // ------------------------------------------------ 主题色亮度 / 饱和度调节
+            // 用户 2026-12-18：开关放在自定义颜色下方。开启后两个滑块对「主题色影响范围」
+            //（按钮 / 开关 / 选中态 / 底栏高亮 / 文件夹图标）一并生效，页面底色不受影响。
             item {
-                Text(
-                    "主题色用于按钮、开关、选中态与底栏高亮；页面底色随深浅模式自动重算。",
-                    fontSize = 12.sp,
-                    color = MutedText,
-                    lineHeight = 17.sp,
-                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp)
-                )
+                SettingsSection("主题色调节") {
+                    Column(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
+                        // Material3 标准设置项组件：leading 图标 + 主/副标题 + trailing 开关。
+                        // 替代原先手拼的 Row + 装饰方块，高度按规范收紧；Switch 缩到 0.82，
+                        // 回应「调节按钮太大」。transparent 底色交给外层 SettingsSection 卡片。
+                        ListItem(
+                            headlineContent = {
+                                Text("调节亮度与饱和度", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            },
+                            supportingContent = {
+                                Text("仅影响主题色，不改变页面底色", fontSize = 12.sp, color = MutedText)
+                            },
+                            leadingContent = {
+                                Icon(
+                                    Icons.Outlined.Colorize, null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            trailingContent = {
+                                Switch(
+                                    checked = theme.accentAdjustEnabled,
+                                    onCheckedChange = vm::setAccentAdjustEnabled,
+                                    modifier = Modifier.scale(0.82f)
+                                )
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (theme.accentAdjustEnabled) {
+                            // 预览色块：与 Theme.kt 同源，以未调节的原主色按滑块倍率算——
+                            // 跟随壁纸时原主色就是壁纸主色，不再退回自选色；所见即所得。
+                            val preview = adjustAccentColor(
+                                LocalRawAccentColor.current ?: Color(theme.accent),
+                                theme.accentSaturation, theme.accentBrightness
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                            ) {
+                                Text("预览", fontSize = 13.sp, color = MutedText)
+                                Box(
+                                    Modifier
+                                        .padding(start = 12.dp)
+                                        .size(40.dp)
+                                        .clip(AccentTileShape)
+                                        .background(preview)
+                                        .border(1.dp, softControlOutlineColor(), AccentTileShape)
+                                )
+                            }
+                            AccentAdjustSlider(
+                                label = "饱和度",
+                                value = theme.accentSaturation,
+                                onChange = vm::setAccentSaturation
+                            )
+                            AccentAdjustSlider(
+                                label = "亮度",
+                                value = theme.accentBrightness,
+                                onChange = vm::setAccentBrightness
+                            )
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+/**
+ * 主题色调节滑块。0.5x ~ 1.5x，1.0x 居中为原样；数值以百分比显示（50% ~ 150%）。
+ * 拖动即时生效（prefs 改动触发整棵 UI 重组）。
+ */
+@Composable
+private fun AccentAdjustSlider(
+    label: String,
+    value: Float,
+    onChange: (Float) -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+    ) {
+        Text(label, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = ACCENT_ADJUST_MIN..ACCENT_ADJUST_MAX,
+            modifier = Modifier.weight(3f)
+        )
+        Text(
+            "${Math.round(value * 100)}%",
+            fontSize = 12.sp,
+            color = MutedText,
+            modifier = Modifier.padding(start = 6.dp)
+        )
     }
 }
 
@@ -385,7 +475,7 @@ private fun AccentPresetGrid(selected: Long, onPick: (Long) -> Unit) {    val co
                                 // 选中时外面套一圈主色描边：浅色格也能看出是哪个被选中了。
                                 .then(
                                     if (active) Modifier.border(
-                                        2.dp, MaterialTheme.colorScheme.primary, AccentTileShape
+                                        2.dp, selectedControlOutlineColor(), AccentTileShape
                                     ) else Modifier
                                 )
                                 .padding(if (active) 4.dp else 3.dp)
@@ -420,50 +510,23 @@ private fun SegmentedThemeMode(
     onSelect: (ThemeMode) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-            .padding(3.dp)
-    ) {
-        listOf(
+    // 与「默认启动页」同一口径（2026-12-18）：不画共同外槽，选项直接贴住卡片。
+    SettingsSegmentedRow(
+        options = listOf(
             ThemeMode.SYSTEM to "跟随系统",
             ThemeMode.LIGHT to "日间",
             ThemeMode.DARK to "夜间"
-        ).forEach { (mode, label) ->
-            val active = current == mode
-            val segInteraction = remember { MutableInteractionSource() }
-            Box(
-                Modifier
-                    .weight(1f)
-                    // 与「默认启动页」勾选行同一套按压反馈（见 SettingsScreens 的 DefaultTabRow）：
-                    // 裸 clickable 的 ripple 是矩形，落在 9dp 圆角的小格上会露出直角。
-                    .background(
-                        if (active) MaterialTheme.colorScheme.surface else Color.Transparent,
-                        RoundedCornerShape(9.dp)
-                    )
-                    // 同「默认启动页」：分段控件每一格自己画，不交给卡片（见 pressFeedback 的注释）。
-                    .pressFeedback(
-                        segInteraction,
-                        radius = 9.dp,
-                        useCardHighlight = false
-                    )
-                    .hapticClickable(
-                        interactionSource = segInteraction,
-                        onClick = { onSelect(mode) }
-                    )
-                    .padding(vertical = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    label,
-                    fontSize = 12.sp,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                    color = if (active) MaterialTheme.colorScheme.primary else MutedText
-                )
-            }
-        }
+        ),
+        selected = current,
+        onSelect = onSelect,
+        modifier = modifier
+    ) { value, label ->
+        Text(
+            label,
+            fontSize = 12.sp,
+            fontWeight = if (value == current) FontWeight.Bold else FontWeight.Normal,
+            color = if (value == current) MaterialTheme.colorScheme.primary else MutedText
+        )
     }
 }
 

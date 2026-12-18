@@ -65,6 +65,8 @@ import com.yaoahos.myfilebox.core.TabKey
 import com.yaoahos.myfilebox.core.ThemeMode
 import com.yaoahos.myfilebox.core.ThemePrefs
 import com.yaoahos.myfilebox.core.Volume
+import com.yaoahos.myfilebox.android.ui.theme.ACCENT_ADJUST_MAX
+import com.yaoahos.myfilebox.android.ui.theme.ACCENT_ADJUST_MIN
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -312,6 +314,40 @@ internal fun AppViewModel.setAccent(color: Long) {
 internal fun AppViewModel.setDynamicColor(on: Boolean) {
         if (state.prefs.theme.dynamic == on) return
         state = state.copy(prefs = state.prefs.copy(theme = state.prefs.theme.copy(dynamic = on)))
+        persist()
+    }
+
+
+/**
+     * 主题色亮度 / 饱和度微调开关。开关本身不改动倍率——关掉即回到 1f 原样由
+     * [MyFileBoxTheme] 决定（这里保存倍率，显示页按 enabled 决定是否套用）。
+     * 倍率范围夹在 [ACCENT_ADJUST_MIN]..[ACCENT_ADJUST_MAX]，防止滑块异常值。
+     */
+internal fun AppViewModel.setAccentAdjustEnabled(on: Boolean) {
+        if (state.prefs.theme.accentAdjustEnabled == on) return
+        state = state.copy(
+            prefs = state.prefs.copy(theme = state.prefs.theme.copy(accentAdjustEnabled = on))
+        )
+        persist()
+    }
+
+/** 设置饱和度倍率（0.5x ~ 1.5x）。 */
+internal fun AppViewModel.setAccentSaturation(value: Float) {
+        val clamped = value.coerceIn(ACCENT_ADJUST_MIN, ACCENT_ADJUST_MAX)
+        if (state.prefs.theme.accentSaturation == clamped) return
+        state = state.copy(
+            prefs = state.prefs.copy(theme = state.prefs.theme.copy(accentSaturation = clamped))
+        )
+        persist()
+    }
+
+/** 设置亮度倍率（0.5x ~ 1.5x）。 */
+internal fun AppViewModel.setAccentBrightness(value: Float) {
+        val clamped = value.coerceIn(ACCENT_ADJUST_MIN, ACCENT_ADJUST_MAX)
+        if (state.prefs.theme.accentBrightness == clamped) return
+        state = state.copy(
+            prefs = state.prefs.copy(theme = state.prefs.theme.copy(accentBrightness = clamped))
+        )
         persist()
     }
 

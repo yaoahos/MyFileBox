@@ -93,6 +93,23 @@ internal fun AppViewModel.loadPrefs(): AppPrefs {
             .getOrDefault(ThemeMode.SYSTEM)
         val accent = prefsStore.getLong("theme_accent", base.theme.accent)
         val dynamic = prefsStore.getBoolean("theme_dynamic", base.theme.dynamic)
+        // 亮度 / 饱和度微调：老配置没有这些键，回落到 1f 原样、开关关闭。
+        // coerceIn 防止备份 / 手改写出界值把界面调成全白或全黑。
+        val accentAdjust = prefsStore.getBoolean(
+            "theme_accent_adjust", base.theme.accentAdjustEnabled
+        )
+        // 按 Number 读：老备份 / 旧版恢复曾把这两个 Float 写成 Long，
+        // 直接 getFloat 会因类型不符抛 ClassCastException；这样也能顺带兼容。
+        val accentSaturation = ((prefsStore.all["theme_accent_saturation"] as? Number)?.toFloat()
+            ?: base.theme.accentSaturation).coerceIn(
+            com.yaoahos.myfilebox.android.ui.theme.ACCENT_ADJUST_MIN,
+            com.yaoahos.myfilebox.android.ui.theme.ACCENT_ADJUST_MAX
+        )
+        val accentBrightness = ((prefsStore.all["theme_accent_brightness"] as? Number)?.toFloat()
+            ?: base.theme.accentBrightness).coerceIn(
+            com.yaoahos.myfilebox.android.ui.theme.ACCENT_ADJUST_MIN,
+            com.yaoahos.myfilebox.android.ui.theme.ACCENT_ADJUST_MAX
+        )
         val order = prefsStore.getString("tab_order", null)
             ?.split(",")
             ?.mapNotNull { runCatching { TabKey.valueOf(it) }.getOrNull() }
@@ -132,7 +149,14 @@ internal fun AppViewModel.loadPrefs(): AppPrefs {
             tabOrder = order,
             downloadFolder = prefsStore.getString("download_folder", "") ?: "",
             downloadConcurrency = prefsStore.getInt("download_concurrency", 3).coerceIn(1, 6),
-            theme = ThemePrefs(mode, accent, dynamic),
+            theme = ThemePrefs(
+                mode = mode,
+                accent = accent,
+                dynamic = dynamic,
+                accentAdjustEnabled = accentAdjust,
+                accentSaturation = accentSaturation,
+                accentBrightness = accentBrightness
+            ),
             moduleOrder = modules,
             hiddenModules = hidden,
             sectionViews = base.sectionViews + views,
@@ -487,6 +511,9 @@ private fun AppViewModel.writePrefsSnapshot(
             .putString("theme_mode", prefs.theme.mode.name)
             .putLong("theme_accent", prefs.theme.accent)
             .putBoolean("theme_dynamic", prefs.theme.dynamic)
+            .putBoolean("theme_accent_adjust", prefs.theme.accentAdjustEnabled)
+            .putFloat("theme_accent_saturation", prefs.theme.accentSaturation)
+            .putFloat("theme_accent_brightness", prefs.theme.accentBrightness)
             .putString("tab_order", prefs.tabOrder.joinToString(",") { it.name })
             .putBoolean("show_local", prefs.showLocal)
             .putBoolean("show_syno", prefs.showSyno)

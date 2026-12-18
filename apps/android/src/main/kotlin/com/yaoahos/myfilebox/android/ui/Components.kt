@@ -4,6 +4,7 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -44,11 +45,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.Audiotrack
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -60,7 +62,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Schedule
@@ -78,7 +80,6 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.RadioButton
@@ -91,7 +92,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -163,6 +163,35 @@ val SoftBlue = Color(0xFFEAF1FF)
 val BlueDeep = Color(0xFF1453D6)
 val MutedText = Color(0xFF7B879C)
 val CardShape = RoundedCornerShape(20.dp)
+
+/**
+ * 列表行的图标尺寸（**唯一来源**，文件与文件夹必须相同）。
+ *
+ * 用户 2026-12-17：「列表展示时文件夹与文件图标错开没对齐」+「两个都 42」。
+ *
+ * 之前的来回：
+ *  · 原版 36 / 38（文件夹比文件大 2dp —— 就已经错开了，只是幅度小）；
+ *  · 2026-12-15 用户要求「图标放大一点，有时候还没标题高」，改成 42 / 44，
+ *    差距仍是 2dp，放大后反而更明显；
+ *  · 今天先缩回 36 / 38，用户仍判「没对齐」。
+ *
+ * 结论：**两者尺寸必须完全相同**，1~2dp 的差异在同行并排时肉眼就能看出错位。
+ * 取 42dp（保留 2026-12-15 的「放大」诉求，同时消掉差异）。
+ * 回收站列表用同一常量，避免那里再出现第三种尺寸。
+ */
+internal const val LIST_ICON_DP = 42
+
+/**
+ * 列表 / 宫格 / 搜索 / 回收站元信息行的统一分隔符（2026-12-17 用户要求：全软件只留一套）。
+ * 取间隔号「·」而不是竖线：小字号灰字的中间点更轻、更省横向空间（元信息行本身已经
+ * 排了日期 + 时间 + 大小，竖线在窄屏上会先被截断），且搜索 / 回收站 / 传输早就用它。
+ */
+internal const val META_SEP = " · "
+
+// 宫格的尺寸常量已删除：用户 2026-12-17 要求「宫格展示时标题与图标空隙过大」还原，
+// 三处宫格（首页 HomeFileTile/FolderTile、目录页 BrowserScreen、回收站 RecycleScreen）
+// 都改回了原版（v1.1.9）的写死值（40/36 与 46/42、46/36）。
+// 保留这一行说明，避免以后有人再抽出「统一放大」的常量又造成空隙。
 
 /**
  * 页面主标题。
@@ -248,14 +277,18 @@ fun FileRow(
      */
     thumbs: Boolean = true,
     /**
-     * 这一下点击会不会「跳页 / 启动外部应用」。默认按 [selecting] 自动判断：
-     * 选择态下点击只是切换勾选（本页操作，不该延迟），非选择态下会跳页。
+     * 是否把点击延后 [PressFeedback.ACTION_DELAY_MS] 再执行。
      *
-     * 需要延后的原因：抬起与跳页落在同一帧时，承载按压淡片的组合当场销毁，
-     * 淡片一次都没画出来——用户看到的就是「点了没反应」。
-     * 极少数调用点语义与 [selecting] 不一致时可显式覆盖。
+     * **默认 false。** 延后原本是为了「先闪后跳」：抬起与跳页落在同一帧时，
+     * 承载淡片的组合当场销毁，淡片一次都画不出来。但那 120ms 会被读成「点了没反应」，
+     * 而且宫格（`FileGridCard`）一直是立即跳转 —— 同一次点击，宫格飞快、列表慢半拍，
+     * 用户的原话是「点击网格进入特别快，点击列表总感觉顿一下」。
+     *
+     * 现在统一为立即跳转：跳页 300ms 的转场本身就会把新页面淡入并盖住旧内容，
+     * 淡片在抬起那一帧已经由 [collectPressedWithTap] 点亮，视觉上不缺那一下。
+     * 保留开关是为了极少数确实需要「先亮再跳」的调用点仍能显式开启。
      */
-    deferredClick: Boolean = !selecting,
+    deferredClick: Boolean = false,
     /**
      * 行的裁剪形状。
      *
@@ -263,6 +296,14 @@ fun FileRow(
      * 传 [RectangleShape] 时行不再自带圆角——用于「多行拼成一整块卡片」的场景
      * （搜索结果、日期分组），否则每行的圆角之间会露出底色，看起来像分割线。
      */
+    /**
+     * 这条是否被系统相册云备份放回来过。
+     *
+     * 为 true 时图标右上角挂一个可点击的红色感叹号，点它解释来由；
+     * **点行本体仍然是打开文件**——标记只做告知，不占用主操作。
+     */
+    restoredMark: Boolean = false,
+    onRestoredMarkClick: (() -> Unit)? = null,
     rowShape: Shape = RoundedCornerShape(12.dp),
     /**
      * 选中态的圆角。
@@ -279,10 +320,15 @@ fun FileRow(
     val outline = MaterialTheme.colorScheme.outline
     val selFill = MaterialTheme.colorScheme.primaryContainer
     val actualClick = if (deferredClick) rememberFlashClick(onClick) else onClick
+    // 列表行的按压亮片：早先只有宫格磁贴有 pressFeedback，列表行只有
+    // hapticCombinedClickable（indication=null），点下去既无系统波纹也无亮片——
+    // 用户反馈「列表展示时点击没有反馈的亮片」。这里补上，圆角跟行形状一致。
+    val interaction = remember { MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
             .clip(shape)
+            .pressFeedback(interaction, radius = 12.dp)
             // 选中态**用绘制而不是背景/边框修饰符**。
             //
             // 原因有两个，都是之前「选中框直角、还会重叠」的直接成因：
@@ -323,26 +369,40 @@ fun FileRow(
                     )
                 }
             }
-            .hapticCombinedClickable(onClick = actualClick, onLongClick = onLongClick)
-            // 去掉分割线后行间只剩间距，行内垂直留白要相应放大：
-            // 6dp → 9dp，让 36dp 图标上下各留出视觉呼吸，靠留白分组而不是靠线。
+            .hapticCombinedClickable(
+                interactionSource = interaction,
+                onClick = actualClick, onLongClick = onLongClick
+            )
             .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconTile(file.kind, 36, file = if (thumbs) file else null)
-        Column(Modifier.weight(1f).padding(start = 10.dp)) {
-            Text(file.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // 图标本体（图片/视频走缩略图，标记由 FileThumb 画在正中间）。
+        // thumbs=false 时（搜索结果）不加载缩略图，标记也就不显示——搜索结果本来
+        // 只用来定位，不承担「要不要去相册处理」的告知职责。
+        IconTile(
+            file.kind, LIST_ICON_DP,
+            file = if (thumbs) file else null,
+            restoredMark = restoredMark,
+            onRestoredMarkClick = onRestoredMarkClick,
+            // 长按感叹号区照样进操作栏：标记只是「点一下看解释」，
+            // 不能让它在正中挖走一块长按热区。
+            onRestoredMarkLongClick = onLongClick
+        )
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+            // 与文件夹行（FolderListRow）完全同一套：13sp / Medium、左内边距 12dp、
+            // 元信息 12sp 且顶部 2dp（用户 2026-12-17：「样式要跟文件夹一样」）。
+            Text(file.name, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle != null) {
                 // maxLines = 1 时必须给 overflow：默认是 Clip，超长会被**硬剪**，
                 // 于是 `文件夹 · 时间 · 大小` 里的「大小」整段消失、只留下一个悬空的
                 // 「 · 」结尾（真机截图就是这样）。给 Ellipsis 至少能看出「还有内容」。
-                Text(subtitle, fontSize = 10.sp, color = MutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, fontSize = 12.sp, color = MutedText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
             } else {
-                FileMetaLine(file)
+                FileMetaLine(file, Modifier.padding(top = 2.dp), fontSize = 12.sp)
             }
         }
         if (selected) {
-            Icon(Icons.Filled.CheckCircle, "已选择", tint = primary, modifier = Modifier.size(19.dp))
+            SelectedCheck(modifier = Modifier.size(19.dp))
         } else if (onUnfavorite != null) {
             IconButton(onClick = onUnfavorite, modifier = Modifier.size(32.dp)) {
                 Icon(
@@ -372,7 +432,12 @@ fun IconTile(
     kind: FileKind,
     size: Int = 40,
     file: FileEntry? = null,
-    useThumb: Boolean = true
+    useThumb: Boolean = true,
+    /** 见 [FileThumb.restoredMark]：缩略图正中压感叹号（替换视频播放三角）。 */
+    restoredMark: Boolean = false,
+    onRestoredMarkClick: (() -> Unit)? = null,
+    /** 见 [FileThumb.onRestoredMarkLongClick]：长按感叹号区转发到行的长按（操作栏）。 */
+    onRestoredMarkLongClick: (() -> Unit)? = null
 ) {
     // 图片 / 视频且持有真实 FileEntry 时显示缩略图；FileThumb 的回退使用
     // useThumb = false，避免再次回到这里造成递归。
@@ -380,7 +445,10 @@ fun IconTile(
         FileThumb(
             file = file,
             size = size.dp,
-            dark = isSystemInDarkTheme() || MaterialTheme.colorScheme.background.luminance() < 0.5f
+            dark = isSystemInDarkTheme() || MaterialTheme.colorScheme.background.luminance() < 0.5f,
+            restoredMark = restoredMark,
+            onRestoredMarkClick = onRestoredMarkClick,
+            onRestoredMarkLongClick = onRestoredMarkLongClick
         )
         return
     }
@@ -419,7 +487,7 @@ fun fileIcon(kind: FileKind): ImageVector = when (kind) {    FileKind.IMAGE -> I
     FileKind.ARCHIVE -> Icons.Outlined.FolderZip
     FileKind.APK -> Icons.Outlined.Android
     FileKind.FOLDER -> Icons.Outlined.Folder
-    FileKind.UNKNOWN -> Icons.Outlined.InsertDriveFile
+    FileKind.UNKNOWN -> Icons.AutoMirrored.Outlined.InsertDriveFile
 }
 
 /**
@@ -479,7 +547,9 @@ private fun barSurface(): Pair<Color, BorderStroke> {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
     val color = if (dark) cs.surfaceContainerHigh else cs.surface
-    val border = BorderStroke(1.dp, cs.outline.copy(alpha = if (dark) 0.85f else 0.8f))
+    // 外框靠阴影 + 很淡的同族描边收边即可；旧版 0.8 alpha 的 outline
+    // 在浅色底栏上是明显一圈硬线，与「按钮和选项框线突兀」是同一个问题。
+    val border = BorderStroke(1.dp, softControlOutlineColor())
     return color to border
 }
 
@@ -546,17 +616,18 @@ fun FloatingTabBar(
                         //（用户原话：底栏切换没有点按和长按的光感反馈）。现在换成淡片 +
                         // 缩放，淡片作用在整块 Tab 区域内，任何尺寸下都看得出亮了一下。
                         //
-                        // 淡片颜色用白色：底栏本身有底色（浅色主题是 surface、深色是
-                        // surfaceContainerHigh），叠 onSurface 淡片会把底栏压暗、看起来像
-                        // 故障；白色淡片在两种主题下都是「亮一下」，正是 MyPurePlayer 的效果。
+                        // 淡片颜色与其它触感亮片同口径（2026-12-18：「切换底栏的亮片
+                        // 与其它触感亮片颜色保持一致」）：不传 overrideColor，直接走
+                        // pressFill() —— 亮色主题主色 20%、深色主题白色 12%，与列表行、
+                        // 宫格磁贴、设置行完全一致。底栏底色已主题化，白色淡片在此处
+                        // 反而会和其它块压出两种颜色。
                         // 不再 clip：clip 会为这一栏建一个**边界为方**的离屏图层，
                         // 圆角外侧仍会透出一丝直角边（浅色主题下尤其明显）。
                         // 淡片本身按圆角路径绘制，形状已经正确，不需要再来一层裁剪。
                         .pressFeedback(
                             interaction,
                             radius = 18.dp,
-                            pressedScale = 0.94f,
-                            overrideColor = Color.White
+                            pressedScale = 0.94f
                         )
                         .clickable(
                             interactionSource = interaction,
@@ -598,6 +669,99 @@ fun FloatingTabBar(
 /** 卡片的圆角半径。**淡片必须用同一个值**，否则淡片四角会比卡片更"方"，读起来像两套形状。 */
 val SETTINGS_CARD_RADIUS = 19.dp
 val SETTINGS_CARD_SHAPE = RoundedCornerShape(SETTINGS_CARD_RADIUS)
+
+/**
+ * 多选勾标记：主题色**实心圆 + 白色实心勾**。
+ *
+ * 用户 2026-12-18：「多选时的对勾为什么感觉底部有遮挡」。根因是原先直接用
+ * `Icons.Filled.CheckCircle` 并 tint 成主题色——这个图标的勾是**镂空**的，
+ * tint 后镂空处是透明的，会透出底下同为蓝色的文件夹图标 / 缩略图，勾与底
+ * 同色，视觉上就像「勾被遮住了一块、底部发暗」。
+ *
+ * 现在改成两层：不透明的 primary 圆底 + `Icons.Filled.Check` 白色实心勾，
+ * 勾落在实底上不再透出下方内容；外圈再补一圈表面色描边，贴在彩色缩略图上
+ * 也能一眼分出边界。日间夜间都走 [readableOn] 的同款口径选勾色。
+ */
+@Composable
+fun SelectedCheck(
+    modifier: Modifier = Modifier,
+    size: Dp = 20.dp
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val surface = MaterialTheme.colorScheme.surface
+    val checkColor = if (primary.luminance() > 0.55f) Color(0xFF101828) else Color.White
+    Box(
+        modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(primary)
+            .border(1.5.dp, surface, CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            Icons.Filled.Check, "已选择",
+            tint = checkColor,
+            modifier = Modifier.size(size * 0.66f)
+        )
+    }
+}
+
+/**
+ * 设置卡片里的分段选项：对齐 MyPurePlayer「主题模式」的样式（2026-12-18 用户指定）。
+ *
+ * 三片各自是一张独立的圆角片，彼此留 8dp 空隙；外层给 12dp 水平内边距，保证首尾片
+ * 不与大卡片边缘贴死、也不在大卡片里浮出一圈缝。每片都有一圈描边把边界画清楚——
+ * 用户 2026-12-18：「未选中时边界看不清，选中后也不明显」。此前选中 / 未选中都只有
+ * 一层接近白的淡底、谁都没有描边，两片挨着几乎连成一片。现在：
+ *  · 未选中：淡中性描边 [softControlOutlineColor] + surfaceContainerLowest 底，边界清楚但不抢眼；
+ *  · 选中：降透明度的主题色描边 [selectedControlOutlineColor] + primaryContainer 底，选中一眼可辨。
+ * 描边按状态区分但都降了一档饱和度，浅色夜间都成立，也不会在小控件上形成硬边。
+ */
+@Composable
+fun <T> SettingsSegmentedRow(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    label: @Composable (T, String) -> Unit = { _, text ->
+        Text(text, fontSize = 12.sp, maxLines = 1)
+    }
+) {
+    if (options.isEmpty()) return
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        options.forEach { (value, text) ->
+            val active = value == selected
+            val interaction = remember { MutableInteractionSource() }
+            Box(
+                Modifier
+                    .weight(1f)
+                    .background(
+                        if (active) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceContainerLowest,
+                        shape
+                    )
+                    // 选中：主题色降透明度；未选中：outlineVariant 降透明度。
+                    // 仍然有边界（用户 2026-12-17 要求「未选中边界要看清」），
+                    // 但不再是两种高饱和实线硬碰硬。
+                    .border(
+                        1.dp,
+                        if (active) selectedControlOutlineColor() else softControlOutlineColor(),
+                        shape
+                    )
+                    .pressFeedback(interaction, radius = 14.dp, useCardHighlight = false)
+                    .hapticClickable(interactionSource = interaction, onClick = { onSelect(value) })
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                label(value, text)
+            }
+        }
+    }
+}
 
 /**
  * 设置卡片内的按压高亮：**由卡片统一绘制**，而不是各行自己画。
@@ -656,6 +820,8 @@ fun SettingsSection(title: String, content: @Composable () -> Unit) {
             Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface, SETTINGS_CARD_SHAPE)
+                // 底色回到接近纯白，靠与淡页面底的明度差分层，不再加描边
+                // （用户 2026-12-18：「底色还原成之前版本的白色，不带框线」）。
                 .onGloballyPositioned {
                     pressState.cardTopInWindow = it.positionInWindow().y
                 }
@@ -837,9 +1003,10 @@ fun SelectionSelectAllButton(allSelected: Boolean, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     IconButton(
         onClick = onClick,
+        // 与 HeaderIcon 同口径：按压给淡片，不只靠几乎看不见的缩放。
         modifier = Modifier
             .size(40.dp)
-            .pressScale(interaction),
+            .pressFeedback(interaction, radius = 20.dp, pressedScale = 0.94f),
         interactionSource = interaction
     ) {
         // **图标必须随状态变**，不能只改 contentDescription。
@@ -988,13 +1155,14 @@ fun InlineNotice(text: String, accent: Color, modifier: Modifier = Modifier) {
 fun CircleBackButton(
     onClick: () -> Unit,
     label: String = "返回",
-    icon: ImageVector = Icons.Outlined.ArrowBack
+    icon: ImageVector = Icons.AutoMirrored.Outlined.ArrowBack
 ) {
     val interaction = remember { MutableInteractionSource() }
     Box(
         Modifier
             .size(40.dp)
-            .pressScale(interaction, pressedScale = 0.92f),
+            // 返回按钮同口径：按压给圆形淡片（原先只有 0.92 缩放，几乎看不出）。
+            .pressFeedback(interaction, radius = 20.dp, pressedScale = 0.92f),
         contentAlignment = Alignment.Center
     ) {
         IconButton(
@@ -1119,22 +1287,41 @@ private fun ChevronMark(size: Dp, dy: Dp = 0.dp) {
 }
 
 /**
- * 算出箭头相对行框中线应有的竖直补偿。
+ * 算出箭头相对行框中线应有的竖直补偿（**返回值已带符号，直接给 `offset(y=)`**）。
  *
- * 依据是 [TextStyle] 的相对行高：`fontSize/lineHeight` 决定字形在行框里的位置分布，
- * 汉字这类方块字的墨迹上沿几乎顶到 ascent、下沿落在 baseline 附近，
- * 因此在行框内的视觉中心比几何中心略偏上一档。用比例而不是固定 dp，
- * 换字号 / 换行高时这个补偿会自动跟着变。
+ * ## 为什么这里是负值
  *
- * 数值取 `(ascent - descent) / 2` 的近似：文字墨迹中心相对行框中线的偏移。
- * 14sp 行高、12sp 字号时结果约 +0.5dp，与真机肉眼校准一致；
- * 若将来把行高压回默认（16sp），补偿会变成约 +1.5dp，正好复现旧行为，
- * 不会因为改了行高就突然不齐。
+ * 上一版写成 `return extra.dp`（正值），注释却说「需要把箭头上移」——
+ * 两者方向相反：Compose 的 `offset(y = 正)` 是**向下**。
+ * 于是箭头被往下又推了 0.6dp，比文字墨迹中心低了约 0.84dp
+ * （用户 2026-12-17：「检查下面包屑的箭头是不是与文字水平居中」）。
+ *
+ * ## 推导（当前实际参数：lineHeight 14sp / fontSize 12sp / 行框 20dp）
+ *
+ * ```
+ * 文字：高 14dp，在 20dp 行框内居中 → 占 3..17
+ *       半行距 = (14-12)/2 = 1dp  → em 框顶 = 4
+ *       汉字墨迹中心 ≈ em框顶 + 0.48*fontSize = 4 + 5.76 = 9.76dp
+ * 箭头：13dp 在 20dp 内居中 → 几何中心 = 10.00dp
+ * 差值：10.00 - 9.76 = **+0.24dp**（箭头天然偏低）
+ *       再叠加上一版的 +0.6dp 错误补偿 → 实际偏低 0.84dp
+ * ```
+ *
+ * 因此正确补偿是「向上」，即负值。这里保留原来的比例式
+ * `(lineHeight-fontSize)/2 * 0.6`（0.6 是实测校准系数），只把符号取负：
+ *  · 当前参数 → **-0.6dp**，配合几何差 +0.24dp，箭头中心落在 9.4dp，
+ *    与墨迹 9.76dp 相差 0.36dp（四舍五入到像素后基本重合）；
+ *  · 若把行高压回默认 16sp → -1.2dp，仍与墨迹位置同步变化，不会突然不齐。
  */
-private fun crumbChevronOffset(lineHeightSp: Float, fontSizeSp: Float): Dp {
-    // 墨迹半高 ≈ fontSize/2；行框半高 = lineHeight/2。
-    // 墨迹在行框内居中时两者相等，偏移为 0；行框更大时墨迹被 baseline 往下压，
-    // 需要把箭头上移同样的差值。
-    val extra = ((lineHeightSp - fontSizeSp) / 2f) * 0.6f
-    return extra.dp
+// internal 而非 private：只为让单测能锁住「返回值必须是负」这个契约。
+// 符号写反过一次（正值把箭头往下推 0.6dp），单测比注释更可靠。
+internal fun crumbChevronOffset(lineHeightSp: Float, fontSizeSp: Float): Dp {
+    // 系数 0.24：由几何反算得出（详见上面的推导块）。
+    //   理想偏移 = 墨迹中心 - 箭头几何中心 = 9.76 - 10.00 = -0.24dp
+    //   半行距 = (14-12)/2 = 1dp  →  系数 = 0.24/1 = 0.24
+    // 上一版用的 0.6 是「凭肉眼追」的经验值，在当前参数下会把箭头推过头
+    // （残差从 0 变成 0.36dp），而且符号还是反的。
+    val extra = ((lineHeightSp - fontSizeSp) / 2f) * 0.24f
+    // 负号：把箭头上移。正号会让它更偏下（上一版的 bug）。
+    return (-extra).dp
 }

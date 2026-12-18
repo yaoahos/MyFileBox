@@ -59,7 +59,13 @@ data class ThemePrefs(
      * 关闭时用 [accent] 自己算深浅色方案；开启时 [accent] 仍然保留，
      * 用户随时可以切回自选色，不用重新挑一遍。
      */
-    val dynamic: Boolean = false
+    val dynamic: Boolean = false,
+    /** 主题色亮度 / 饱和度调节开关：开启后把 [accent] 按下面两个倍率微调。 */
+    val accentAdjustEnabled: Boolean = false,
+    /** 饱和度倍率，1f = 原样；范围 0.5f ~ 1.5f。 */
+    val accentSaturation: Float = 1f,
+    /** 亮度倍率，1f = 原样；范围 0.5f ~ 1.5f。 */
+    val accentBrightness: Float = 1f
 )
 
 /** 群晖官方共享链接（SYNO.FileStation.Sharing list/create 的结果）。 */
@@ -149,7 +155,15 @@ data class RecycleItem(
     val deletedAt: Long,
     val sizeBytes: Long,
     val isFolder: Boolean,
-    val childCount: Int = 0
+    val childCount: Int = 0,
+    /**
+     * 文件 / 文件夹原本的修改时间（毫秒）。
+     *
+     * 与 [deletedAt] 不同：本地条目在删除入回收站前记下，群晖条目取
+     * File Station 返回的 mtime。老版本落盘的条目没有这份信息时为 0，
+     * 详情里以「—」显示，不能拿删除时间冒充。
+     */
+    val modifiedAt: Long = 0L
 )
 
 data class Volume(

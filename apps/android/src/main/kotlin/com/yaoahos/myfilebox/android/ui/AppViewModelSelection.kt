@@ -351,48 +351,12 @@ internal fun AppViewModel.canSelectHere(): Boolean = true
      * 文件仅记本机 key（官方收藏只收文件夹）；两者都进「群晖收藏」页。
      */
 internal fun AppViewModel.favoriteSynoSelected() {
-        val items = selectedItems()
-        if (items.isEmpty()) return
-        val session = state.session ?: return
-        val allFavorited = items.all { isFavorite(it) }
-        val folders = items.filter { it.isFolder && it.path.isNotBlank() }
-        viewModelScope.launch {
-            if (folders.isNotEmpty() && state.synoFavoriteSupported) {
-                val ok = dsm.setFavorite(session, folders.map { it.path }, !allFavorited)
-                if (!ok) {
-                    state = state.copy(
-                        selected = emptySet(),
-                        selectionActive = false,
-                        message = dsm.lastError ?: "收藏失败，请稍后重试"
-                    )
-                    return@launch
-                }
-            }
-            val next = state.prefs.favorites.toMutableSet()
-            items.forEach { file ->
-                if (allFavorited) next.removeAll(favoriteKeysOf(file)) else next.add(favoriteKey(file))
-            }
-            // 服务器上的收藏集合同步更新，否则刚点完星标要等下一次进收藏页才亮。
-            val folderPaths = if (state.synoFavoriteSupported) folders.map { it.path.trimEnd('/') } else emptyList()
-            state = state.copy(
-                prefs = state.prefs.copy(favorites = next),
-                synoFavoritePaths = if (folderPaths.isEmpty()) {
-                    state.synoFavoritePaths
-                } else if (allFavorited) {
-                    state.synoFavoritePaths - folderPaths.toSet()
-                } else {
-                    state.synoFavoritePaths + folderPaths
-                },
-                selected = emptySet(),
-                selectionActive = false,
-                message = if (allFavorited) "已取消群晖收藏 ${items.size} 项"
-                else "已加入群晖收藏 ${items.size} 项"
-            )
-            persist()
-            // 收藏页的条目靠反查解析，操作后立即解析一次，进收藏页无需等待。
-            refreshSynoFavorites()
-        }
-    }
+    // 与浏览页 / 首页 / 搜索页共用同一套「群晖先让服务器点头，再改本机集合」的
+    // 收藏流程。旧实现自己另写一份、且只在 synoFavoriteSupported=true 时才调服务端：
+    // 那只是上次探测的缓存结果，一旦过期/为 false，取消收藏会跳过服务端删除，
+    // 刷新又从服务器收藏列表带回来——用户看到的就是「取消收藏按钮没效」。
+    favoriteEntries(selectedItems())
+}
 
 
     /** 单条群晖收藏（文件操作面板入口）：文件夹同步官方接口，文件记本机 key。 */
@@ -417,22 +381,35 @@ internal fun AppViewModel.favoriteSelected() = favoriteEntries(selectedItems())
 private suspend fun AppViewModel.pushSynoFavorite(folders: List<FileEntry>, on: Boolean): String? {
     if (folders.isEmpty()) return null
     val session = state.session ?: return null
-    if (!state.synoFavoriteSupported) return null
+    // 不能拿 synoFavoriteSupported 当闸门：那只是上次探测 API 的结果，
+    // 冷启动 / 网络抖动时可能是 false，但接口其实可用。取消收藏一旦被它挡住，
+    // 本机删了、服务端没删，刷新时就会从 listFavoritePaths 里原样冒回来。
+    // setFavorite 自己会重新探测版本，不支持时会明确返回错误。
     val ok = dsm.setFavorite(session, folders.map { it.path.trimEnd('/') }, on)
-    return if (ok) null else (dsm.lastError ?: "收藏失败，请稍后重试")
+    if (ok) return null
+    val reason = dsm.lastError?.takeIf { it.isNotBlank() }.orEmpty()
+    // 接口不存在（老型号 DSM）：本机照常记 / 删这条收藏，不能因为官方接口不可用
+    // 就让收藏按钮失效；取消时更不能因此跳过本地清理。
+    if (reason.contains("不支持")) return null
+    return reason.ifBlank { "收藏失败，请稍后重试" }
 }
 
 
 internal fun AppViewModel.favoriteEntries(entries: List<FileEntry>, fromSearch: Boolean = false) {
         if (entries.isEmpty()) return
+        bumpSynoFavoriteMutation()
         val allFavorited = entries.all { isFavorite(it) }
         val folders = entries.filter { it.isFolder && it.path.isNotBlank() }
         val syncSyno = state.browser?.ctx == FileContext.SYNO
 
         fun commit() {
             val next = state.prefs.favorites.toMutableSet()
-            entries.forEach { file -> if (allFavorited) next.remove(favoriteKey(file)) else next.add(favoriteKey(file)) }
-            val folderPaths = if (syncSyno && state.synoFavoriteSupported) {
+            entries.forEach { file ->
+                if (allFavorited) next.removeAll(favoriteKeysOf(file)) else next.add(favoriteKey(file))
+            }
+            // 不再用 synoFavoriteSupported 当闸门：服务端增删已由 pushSynoFavorite 实际确认，
+            // 本地路径集合要同步更新，否则取消后 synoFavoritePaths 残留会被再次点亮。
+            val folderPaths = if (syncSyno) {
                 folders.map { it.path.trimEnd('/') }
             } else emptyList()
             state = state.copy(
@@ -468,16 +445,22 @@ internal fun AppViewModel.favoriteEntries(entries: List<FileEntry>, fromSearch: 
     }
 
 
-internal fun AppViewModel.favoriteHomeSelection() {        val entries = homeSelectedEntries()
+internal fun AppViewModel.favoriteHomeSelection() {
+        val entries = homeSelectedEntries()
         if (entries.isEmpty()) return
+        bumpSynoFavoriteMutation()
         val allFavorited = entries.all { isFavorite(it) }
         val folders = entries.filter { it.isFolder && it.path.isNotBlank() }
         val syncSyno = state.tab == TabKey.SYNO && state.session != null
 
         fun commit() {
             val next = state.prefs.favorites.toMutableSet()
-            entries.forEach { file -> if (allFavorited) next.remove(favoriteKey(file)) else next.add(favoriteKey(file)) }
-            val folderPaths = if (syncSyno && state.synoFavoriteSupported) {
+            entries.forEach { file ->
+                if (allFavorited) next.removeAll(favoriteKeysOf(file)) else next.add(favoriteKey(file))
+            }
+            // 不再用 synoFavoriteSupported 当闸门：服务端增删已由 pushSynoFavorite 实际确认，
+            // 本地路径集合要同步更新，否则取消后 synoFavoritePaths 残留会被再次点亮。
+            val folderPaths = if (syncSyno) {
                 folders.map { it.path.trimEnd('/') }
             } else emptyList()
             state = state.copy(
@@ -889,6 +872,7 @@ internal fun AppViewModel.uploadLocalFolderToCurrent(dirPath: String) {
 
 
 internal fun AppViewModel.unfavorite(file: FileEntry) {
+        bumpSynoFavoriteMutation()
         val keys = favoriteKeysOf(file)
         val path = file.path.trimEnd('/')
         // 归属按路径判，不按当前页面：收藏页混排两种来源，用 browser.ctx 会漏删服务器收藏，
@@ -908,7 +892,8 @@ internal fun AppViewModel.unfavorite(file: FileEntry) {
 
         // 群晖文件夹在服务器上也有这条收藏：必须让服务器先删掉，
         // 否则本地刚点掉、下次刷新又从服务器列表里冒出来。
-        if (synoFolder && state.synoFavoriteSupported) {
+        // 不用 synoFavoriteSupported 缓存值当闸门（探测过期会把删除整段跳过）。
+        if (synoFolder) {
             viewModelScope.launch {
                 val err = pushSynoFavorite(listOf(file), false)
                 if (err != null) state = state.copy(message = err) else commit()
@@ -922,9 +907,10 @@ internal fun AppViewModel.unfavorite(file: FileEntry) {
 internal fun AppViewModel.unfavoriteSelected() {
         val items = selectedItems()
         if (items.isEmpty()) return
+        bumpSynoFavoriteMutation()
         val removed = items.flatMap { favoriteKeysOf(it) }.toSet()
         val folders = items.filter { it.isFolder && it.path.isNotBlank() }
-        val syno = state.browser?.ctx == FileContext.SYNO && state.synoFavoriteSupported
+        val syno = state.browser?.ctx == FileContext.SYNO
 
         fun commit() {
             state = state.copy(
@@ -1219,7 +1205,8 @@ internal fun AppViewModel.synoRecycleRecordOf(entry: FileEntry): RecycleItem? {
             trashPath = "$share/#recycle/$rel",
             deletedAt = System.currentTimeMillis(),
             sizeBytes = entry.sizeBytes,
-            isFolder = entry.isFolder
+            isFolder = entry.isFolder,
+            modifiedAt = entry.modified
         )
     }
 

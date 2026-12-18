@@ -1,5 +1,6 @@
 package com.yaoahos.myfilebox.android.ui.theme
 
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -46,6 +47,16 @@ enum class DynamicAccentState {
 
 val LocalDynamicAccentState = staticCompositionLocalOf { DynamicAccentState.FALLBACK }
 
+/**
+ * 当前未经过亮度 / 饱和度倍率调节的原主色：
+ *  · 动态取色跟随壁纸时 = 壁纸种子色换算出的主色；
+ *  · 未开启或取不到壁纸色时 = 自选主题色。
+ *
+ * 外观页的「主题色调节」预览块用它乘滑块倍率，与 [MyFileBoxTheme] 里的
+ * rawPrimary → tunedPrimary 完全同源，避免动态取色下预览退回自选色。
+ */
+internal val LocalRawAccentColor = staticCompositionLocalOf<Color?> { null }
+
 /** 壁纸色的三种状态：读到了 / 读不到 / 还没读完。 */
 private sealed interface SeedState {
     data object Pending : SeedState
@@ -56,6 +67,15 @@ private sealed interface SeedState {
 private fun seedStateOf(seed: Color?): SeedState =
     if (seed == null) SeedState.Unusable else SeedState.Ready(seed)
 
+/**
+ * 选择「未调节的原主色」：壁纸种子可用时以壁纸主色为准，否则退回自选色。
+ *
+ * 亮度 / 饱和度调节只能在这个基准色之上做倍率微调，不能把基准从壁纸色切换成
+ * 自选色——否则开着动态取色拖动滑块，界面会突然不跟壁纸（用户 2026-12-18 反馈）。
+ */
+internal fun accentBaseColor(dynamicSeed: Color?, selectedAccent: Color, dark: Boolean): Color =
+    if (dynamicSeed != null) seedToPrimary(dynamicSeed, dark) else selectedAccent
+
 // lint 认为下面的 produceState 没有赋值：它在 `return@produceState` 之后才赋值，
 // 而前置分支（不支持动态取色）也确实提前 return 了。两种写法都赋过值，属于误报。
 @Suppress("ProduceStateDoesNotAssignValue")
@@ -64,6 +84,12 @@ fun MyFileBoxTheme(
     accent: Long = 0xFF1F6BFF,
     dynamic: Boolean = false,
     darkTheme: Boolean = false,
+    /** 亮度 / 饱和度调节是否启用：关闭时倍率不生效，主题色回到未调节的原色。 */
+    accentAdjustEnabled: Boolean = false,
+    /** 主题色饱和度倍率（1f 原样），来自外观页「亮度 / 饱和度」开关。 */
+    accentSaturation: Float = 1f,
+    /** 主题色亮度倍率（1f 原样），来自外观页「亮度 / 饱和度」开关。 */
+    accentBrightness: Float = 1f,
     content: @Composable () -> Unit
 ) {
     val accentColor = Color(accent)
@@ -110,15 +136,24 @@ fun MyFileBoxTheme(
     //
     // 派生配色是纯计算（种子 → 主色 → 30 多个 scheme 槽位），但它挂在整棵 UI 的根上，
     // 任何一次重组都会重跑。用 remember 绑住三个输入，滚动/展开这类重组不再白算一遍。
-    val scheme = remember(effectiveSeed, darkTheme, accentColor) {
-        when {
-            effectiveSeed != null -> {
-                val wallpaperPrimary = seedToPrimary(effectiveSeed, darkTheme)
-                if (darkTheme) darkScheme(wallpaperPrimary) else lightScheme(wallpaperPrimary)
-            }
-            darkTheme -> darkScheme(accentColor)
-            else -> lightScheme(accentColor)
-        }
+    // 未调节的原主题色：动态取色真正生效（拿到可用壁纸色）时以壁纸主色为基准，
+    // 否则用自选色 [accentColor]。此前调节开关打开时这里被强制成 accentColor，
+    // 导致开着动态取色一拖滑块就退回自选色、动态取色失效（用户 2026-12-18 反馈）。
+    // 壁纸种子 → 主色的换算与未开调节时完全一致，滑块只在这个结果上继续倍率微调。
+    // 页面底色只认这个未调节色——滑块只改「主题色影响范围」，不改底色。
+    val rawPrimary = remember(effectiveSeed, accentColor, darkTheme) {
+        accentBaseColor(effectiveSeed, accentColor, darkTheme)
+    }
+    // 调节后的主题色：按钮 / 开关 / 选中态 / 底栏高亮 / 文件夹图标等一律用它。
+    // 开关关闭时倍率不生效——即便用户拖过滑块，关掉就回到原主题色（动态取色仍在）。
+    val scheme = remember(
+        rawPrimary, darkTheme, accentAdjustEnabled, accentSaturation, accentBrightness
+    ) {
+        val tunedPrimary = if (accentAdjustEnabled)
+            adjustAccentColor(rawPrimary, accentSaturation, accentBrightness)
+        else rawPrimary
+        if (darkTheme) darkScheme(tunedPrimary, backgroundSeed = rawPrimary)
+        else lightScheme(tunedPrimary, backgroundSeed = rawPrimary)
     }
     // 外观页据此标记预置配色：跟随壁纸时不选，回落自选色时选中正在用的那一块。
     val dynamicAccentState = when {
@@ -136,81 +171,176 @@ fun MyFileBoxTheme(
     )
     CompositionLocalProvider(
         LocalDensity provides readableDensity,
-        LocalDynamicAccentState provides dynamicAccentState
+        LocalDynamicAccentState provides dynamicAccentState,
+        // 未调节的原主色：外观页的主题色调节预览块据此计算，保证
+        // 「动态取色 + 调节」时预览与实际界面是同一个基准色。
+        LocalRawAccentColor provides rawPrimary
     ) {
         MaterialTheme(
             colorScheme = scheme,
-            typography = Typography(),
+            typography = wrappedTypography(),
             content = content
         )
     }
 }
 
-private fun lightScheme(primary: Color) = lightColorScheme(
-    primary = primary,
-    onPrimary = readableOn(primary),
-    primaryContainer = primary.copy(alpha = 0.12f).compositeOver(Color.White),
-    onPrimaryContainer = primary.darken(0.3f),
-    secondary = Color(0xFF5E6C84),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFEAF0FC),
-    onSecondaryContainer = Color(0xFF14233D),
-    tertiary = primary,
-    onTertiary = readableOn(primary),
-    background = LightBackground,
-    onBackground = Color(0xFF101828),
-    surface = Color.White,
-    onSurface = Color(0xFF101828),
-    surfaceVariant = Color(0xFFEAF0FA),
-    onSurfaceVariant = Color(0xFF7B879C),
-    error = Color(0xFFEF4444),
-    outline = Color(0xFFE2E9F5),
-    // 不写 outlineVariant 会拿到 M3 基线值（浅色 #CAC4D0，带一层淡紫），
-    // 与这套蓝色系描边不是一回事，分隔线 / 边框在浅色界面里会显脏。
-    outlineVariant = Color(0xFFD3DEEF),
-    // 下面这一组是「容器层」色，M3 里对话框（AlertDialog / 添加网络位置）、
-    // 菜单、下拉刷新圆底用的都是它们。
-    //
-    // 不写的话拿到的是 lightColorScheme() 的基线值：surfaceContainerHigh = #ECE6F0，
-    // 自带一层淡紫。放在这个浅蓝底、白卡片的界面里，对话框会显得"脏"，和主题色一换
-    // 更明显（用户反馈的「添加/编辑网络连接的背景偏色」）。这里统一成中性近白灰，
-    // 不参与任何按主题色推导的计算。
-    surfaceTint = Color.Transparent,
-    surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFF8FAFE),
-    surfaceContainer = Color(0xFFF5F8FD),
-    surfaceContainerHigh = Color.White,
-    surfaceContainerHighest = Color(0xFFEFF4FB)
-)
+/**
+ * 全局统一断行策略：**铺满整行再换行，且标点不落行首**。
+ *
+ * 在主题层做这一件事，而不是在每个 `Text` 上写一遍 `style`：
+ *  · 应用里有上百处文本（列表名、路径、提示、弹窗正文、设置说明），
+ *    逐处加参数既改不全、也会让新代码不断漏掉；
+ *  · `TextStyle` 的 `lineBreak` / `hyphens` 与 `fontSize` 是**独立字段**，
+ *    即使调用点显式传了 `fontSize`，断行配置仍从主题的默认样式继承。
+ *
+ * 用 `Strategy.Simple` + `Strictness.Strict`：贪心铺满整行（塞不下才换行，
+ * 各行宽度一致），同时遵循行首禁则（「。」「，」「）」等不会顶到行首）。
+ * 不能用 `LineBreak.Paragraph`：它映射到 Android 的 BREAK_STRATEGY_HIGH_QUALITY，
+ * 会为了避免孤行主动提前断行，反而让各行右边留白不一。
+ * `Hyphens.None` 禁止词内插连字符 —— 路径里的 `-` 会被误读成连字符。
+ *
+ * 单行的紧凑标签不受影响：它们 `maxLines = 1`，断行策略根本不会触发。
+ */
+private fun wrappedTypography(): Typography {
+    val base = Typography()
+    // 口径唯一来源：[com.yaoahos.myfilebox.android.ui.FILL_FIRST_LINE_BREAK]
+    // （Strategy.Simple 贪心铺满 + Strictness.Strict 标点不落行首）。
+    // 这里不再写死 `LineBreak.Paragraph` —— 它对应 Android 的
+    // BREAK_STRATEGY_HIGH_QUALITY，会为了避免孤行提前断行，正是各行留白不一的成因。
+    fun androidx.compose.ui.text.TextStyle.wrapped() = copy(
+        lineBreak = com.yaoahos.myfilebox.android.ui.FILL_FIRST_LINE_BREAK,
+        hyphens = androidx.compose.ui.text.style.Hyphens.None
+    )
+    return Typography(
+        displayLarge = base.displayLarge.wrapped(),
+        displayMedium = base.displayMedium.wrapped(),
+        displaySmall = base.displaySmall.wrapped(),
+        headlineLarge = base.headlineLarge.wrapped(),
+        headlineMedium = base.headlineMedium.wrapped(),
+        headlineSmall = base.headlineSmall.wrapped(),
+        titleLarge = base.titleLarge.wrapped(),
+        titleMedium = base.titleMedium.wrapped(),
+        titleSmall = base.titleSmall.wrapped(),
+        bodyLarge = base.bodyLarge.wrapped(),
+        bodyMedium = base.bodyMedium.wrapped(),
+        bodySmall = base.bodySmall.wrapped(),
+        labelLarge = base.labelLarge.wrapped(),
+        labelMedium = base.labelMedium.wrapped(),
+        labelSmall = base.labelSmall.wrapped()
+    )
+}
 
-private fun darkScheme(primary: Color) = darkColorScheme(
-    primary = primary,
-    onPrimary = readableOn(primary),
-    primaryContainer = primary.copy(alpha = 0.22f).compositeOver(DarkSurface),
-    onPrimaryContainer = Color(0xFFDCE9FF),
-    secondary = Color(0xFFB6C4DA),
-    onSecondary = Color(0xFF101828),
-    secondaryContainer = Color(0xFF1B2A42),
-    onSecondaryContainer = Color(0xFFDCE9FF),
-    tertiary = primary,
-    onTertiary = readableOn(primary),
-    background = DarkBackground,
-    onBackground = Color(0xFFF2F6FD),
-    surface = DarkSurface,
-    onSurface = Color(0xFFF2F6FD),
-    surfaceVariant = Color(0xFF1B2A42),
-    onSurfaceVariant = Color(0xFF9FB0C7),
-    error = Color(0xFFFF7A70),
-    outline = Color(0xFF24344C),
-    outlineVariant = Color(0xFF2A3A53),
-    // 同 lightScheme：深色基线值是 #2B2930（偏紫），换成这套偏蓝的中性层级。
-    surfaceTint = Color.Transparent,
-    surfaceContainerLowest = Color(0xFF070D18),
-    surfaceContainerLow = Color(0xFF101A2A),
-    surfaceContainer = Color(0xFF152033),
-    surfaceContainerHigh = Color(0xFF1A2639),
-    surfaceContainerHighest = Color(0xFF22304A)
-)
+/**
+ * 由主题色派生一块「带主题倾向的浅色 / 深色底」。
+ *
+ * 以前弹窗、底栏、卡片、网络连接、分类区、设置分区这些白底都是固定白 / 固定蓝灰，
+ * 换主题色后只有图标和按钮变，大片底色仍停在原来的白与蓝灰上（用户 2026-12-17：
+ * 「把现有所有白色底色……颜色与主题色绑定」）。现在所有中性容器层都由 primary
+ * 与中性底混合得到：保留同一套明度层级，色相跟着主题色走。
+ */
+private fun tintOn(base: Color, tint: Color, alpha: Float): Color =
+    tint.copy(alpha = alpha).compositeOver(base)
+
+/**
+ * 容器透明度 —— **全应用唯一一处口径**。
+ *
+ * 2026-12-18 用户：「去除透明度，让整体显得厚重有质感一些，目前 UI 下透明只会
+ * 显得廉价」。此前浅色容器用 0.96，会透出底下一层——真机截图里「Documents 329.8 KB」
+ * 透过白色底栏与「本地」重叠，整屏发飘。现在日间、夜间一律完全不透明：
+ * 卡片、底栏、弹窗、各级容器都是实底，靠明度层级而非透出底层表达厚薄。
+ *
+ * 这只管**容器底色**。按压亮片、选中薄纱、描边仍保留各自的淡 alpha——
+ * 它们必须叠加在实底之上，做成不透明会盖住文字。
+ */
+private const val SURFACE_ALPHA_LIGHT = 1.0f
+private const val SURFACE_ALPHA_DARK = 1.0f
+
+/** 供弹窗等应用容器色统一取用（跟随当前主题明暗）。 */
+@Composable
+internal fun surfaceAlpha(): Float =
+    if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) SURFACE_ALPHA_DARK else SURFACE_ALPHA_LIGHT
+
+/**
+ * 浅色方案：表面 / 容器 / 描边 / 选中底色全部由 primary 与白底混合派生。
+ *
+ * 明度顺序必须保持：background < surfaceVariant/容器高 > 卡片 surface 最亮，
+ * 这样「页面底 → 卡片 → 卡片上的交互块」层次仍清楚，文字对比度也不受影响。
+ */
+internal fun lightScheme(primary: Color, backgroundSeed: Color = primary): ColorScheme {
+    val white = Color.White
+    // 2026-12-18 用户口径（几轮反复后的定稿）：
+    //  · 卡片 / 区域白底（surface）还原原版纯白 Color.White——分类卡片、悬浮底栏、
+    //    网络连接、设置分区都用这一层，白底就该是干净的白；
+    //  · 页面大底色（background）保留 1% 主题倾向：以原版 #F1F5FC 为底混一点
+    //    原主题色，让页面底与纯白卡片之间有一层极淡的主题色层次，而不是全白一片。
+    //    [backgroundSeed] 是「未经过亮度/饱和度调节」的原色——滑块只改主题色影响范围，
+    //    不改页面底色；默认与 primary 相同，便于现有调用与单测。
+    // 仍是 SURFACE_ALPHA_LIGHT = 1 的实底，不回到透明叠加。
+    return lightColorScheme(
+        primary = primary,
+        onPrimary = readableOn(primary),
+        primaryContainer = tintOn(white, primary, 0.14f),
+        onPrimaryContainer = primary.darken(0.3f),
+        secondary = Color(0xFF5E6C84),
+        onSecondary = Color.White,
+        // 筛选 / 排序 / 单选等「选项选中」用的容器色：跟主题色走。
+        secondaryContainer = tintOn(white, primary, 0.18f).copy(alpha = SURFACE_ALPHA_LIGHT),
+        onSecondaryContainer = Color(0xFF14233D),
+        tertiary = primary,
+        onTertiary = readableOn(primary),
+        // 页面大底色：原版 #F1F5FC + 1% 原主题色，比纯白卡片深一档；不受滑块调节影响。
+        background = tintOn(LightBackground, backgroundSeed, 0.01f),
+        onBackground = Color(0xFF101828),
+        // 分类区域 / 底栏 / 网络连接 / 设置分区共用的白底：还原原版纯白。
+        surface = Color.White.copy(alpha = SURFACE_ALPHA_LIGHT),
+        onSurface = Color(0xFF101828),
+        // 弹窗内次级按钮（DialogTextButton）用：比弹窗底再深一档，保证轮廓可辨。
+        surfaceVariant = tintOn(Color(0xFFF4F7FC), primary, 0.08f).copy(alpha = SURFACE_ALPHA_LIGHT),
+        onSurfaceVariant = Color(0xFF7B879C),
+        error = Color(0xFFEF4444),
+        outline = tintOn(white, primary, 0.22f),
+        outlineVariant = tintOn(white, primary, 0.30f),
+        surfaceTint = Color.Transparent,
+        surfaceContainerLowest = tintOn(white, primary, 0.025f),
+        surfaceContainerLow = tintOn(Color(0xFFF8FAFE), primary, 0.035f).copy(alpha = SURFACE_ALPHA_LIGHT),
+        surfaceContainer = tintOn(Color(0xFFF5F8FD), primary, 0.045f).copy(alpha = SURFACE_ALPHA_LIGHT),
+        surfaceContainerHigh = tintOn(white, primary, 0.05f).copy(alpha = SURFACE_ALPHA_LIGHT),
+        surfaceContainerHighest = tintOn(Color(0xFFEFF4FB), primary, 0.065f).copy(alpha = SURFACE_ALPHA_LIGHT)
+    )
+}
+
+/** 深色方案：同样把各级表面与描边从中性深蓝底改为由主题色轻微染色。 */
+private fun darkScheme(primary: Color, backgroundSeed: Color = primary): ColorScheme {
+    val darkBase = Color(0xFF111A2A)
+    return darkColorScheme(
+        primary = primary,
+        onPrimary = readableOn(primary),
+        primaryContainer = tintOn(darkBase, primary, 0.22f),
+        onPrimaryContainer = Color(0xFFDCE9FF),
+        secondary = Color(0xFFB6C4DA),
+        onSecondary = Color(0xFF101828),
+        secondaryContainer = tintOn(Color(0xFF1B2A42), primary, 0.14f).copy(alpha = SURFACE_ALPHA_DARK),
+        onSecondaryContainer = Color(0xFFDCE9FF),
+        tertiary = primary,
+        onTertiary = readableOn(primary),
+        // 夜间页面底色同样只认未调节的原主题色，滑块不改它。
+        background = tintOn(Color(0xFF0A111D), backgroundSeed, 0.06f),
+        onBackground = Color(0xFFF2F6FD),
+        surface = tintOn(darkBase, primary, 0.12f).copy(alpha = SURFACE_ALPHA_DARK),
+        onSurface = Color(0xFFF2F6FD),
+        surfaceVariant = tintOn(Color(0xFF16253B), primary, 0.14f).copy(alpha = SURFACE_ALPHA_DARK),
+        onSurfaceVariant = Color(0xFF9FB0C7),
+        error = Color(0xFFFF7A70),
+        outline = tintOn(Color(0xFF22334A), primary, 0.10f),
+        outlineVariant = tintOn(Color(0xFF283A54), primary, 0.12f),
+        surfaceTint = Color.Transparent,
+        surfaceContainerLowest = tintOn(Color(0xFF070D18), primary, 0.04f),
+        surfaceContainerLow = tintOn(Color(0xFF0F1828), primary, 0.06f).copy(alpha = SURFACE_ALPHA_DARK),
+        surfaceContainer = tintOn(Color(0xFF131E30), primary, 0.08f).copy(alpha = SURFACE_ALPHA_DARK),
+        surfaceContainerHigh = tintOn(Color(0xFF172438), primary, 0.10f).copy(alpha = SURFACE_ALPHA_DARK),
+        surfaceContainerHighest = tintOn(Color(0xFF1D2C44), primary, 0.13f).copy(alpha = SURFACE_ALPHA_DARK)
+    )
+}
 
 private fun readableOn(color: Color): Color =
     if (color.luminance() > 0.55f) Color(0xFF101828) else Color.White

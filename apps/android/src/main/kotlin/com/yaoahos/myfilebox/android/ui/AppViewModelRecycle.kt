@@ -22,6 +22,8 @@ import com.yaoahos.myfilebox.android.data.BackupCrypto
 import com.yaoahos.myfilebox.android.data.BackupCryptoException
 import com.yaoahos.myfilebox.android.data.BackupError
 import com.yaoahos.myfilebox.android.data.CloudConfigFile
+import com.yaoahos.myfilebox.android.data.CloudRestoreMarks
+import com.yaoahos.myfilebox.android.data.CloudRestoreWatch
 import com.yaoahos.myfilebox.android.data.ConfigBackup
 import com.yaoahos.myfilebox.android.data.ConfigCloudSync
 import com.yaoahos.myfilebox.android.data.ConfigSyncScheduler
@@ -37,6 +39,7 @@ import com.yaoahos.myfilebox.android.data.filterVisible
 import com.yaoahos.myfilebox.android.data.hostLooksPrivate
 import com.yaoahos.myfilebox.android.data.needsChannelRepair
 import com.yaoahos.myfilebox.android.data.LocalRepository
+import com.yaoahos.myfilebox.android.data.sameNameAlreadyAt
 import com.yaoahos.myfilebox.android.data.ExtractConflict
 import com.yaoahos.myfilebox.android.data.ArchivePasswordRequired
 import com.yaoahos.myfilebox.android.data.TransferAbortedException
@@ -340,7 +343,8 @@ private suspend fun AppViewModel.loadSynoRecycleDir(session: Session?, dir: Stri
                 trashPath = entry.path,
                 deletedAt = entry.modified,
                 sizeBytes = entry.sizeBytes,
-                isFolder = entry.isFolder
+                isFolder = entry.isFolder,
+                modifiedAt = entry.modified
             )
         }
     }
@@ -426,16 +430,75 @@ internal fun AppViewModel.refreshRecycle() {
 
 internal fun AppViewModel.restoreRecycle(item: RecycleItem) {
         viewModelScope.launch {
+            val isSyno = state.recycleContext == FileContext.SYNO
+            val origin = item.originalPath
+            val app = getApplication<Application>()
+            // **恢复前先把这条从待观察里暂停**（2026-12-15，与 MyPurePlayer 同口径）。
+            //
+            // 否则恢复后紧接着的本地扫描会把**我们刚恢复出来的这份**误判成
+            // 系统相册写回，重新打上标记——用户看到的就是「恢复完成后感叹号还在」。
+            if (!isSyno && origin.isNotBlank()) {
+                CloudRestoreWatch.suspendWatch(app, listOf(origin))
+            }
+            // **原路径上已经有同一份文件时，不再搬第二份、更不该改名。**
+            //
+            // 典型场景：云备份已经把文件写回了原位置（这正是一条带感叹号的恢复条目）。
+            // 照常 restore 会搬出一份「xxx (1).jpg」——用户问的就是「只会得到一个重命名文件」，
+            // 更糟的是原位置那份还带着感叹号，屏幕上就出现「两个一样的标记文件」。
+            // MyPurePlayer 的做法是：库里这条直接彻底删掉、标记摘除，结果收敛成原位置那一份。
+            //
+            // 判定必须在**恢复动作之前**做（恢复后原路径上是新搬的那份，分不清谁是谁）。
+            //
+            // **判据这一版换成「存在性」，不再比大小。**
+            //
+            // 用户 2026-12-17：「视频和图片还原都会产生重复文件，不过图片会消除感叹号标记，
+            // 视频不会」。两者都走了「实际搬运」分支 → 都搬出 `xxx (1).jpg` / `xxx (1).mp4`。
+            //
+            // 旧判据 `sameMediaFile` 要求**文件名完全一致**且不超过原大小 1.05 倍，它挡住了两类
+            // 真实情况：视频被相册转码后体积变化大（按字节比必然失败）；回填时偶尔改名。
+            // 现在只判断「原路径上是否已存在同名文件」——用户点还原的意图就是
+            // 「让这个文件回到原位置」，而它已经在原位置，那就收敛成一份。
+            // 这条判据对图片与视频完全一致，不会再出现「图片消标记、视频不消」的差异。
+            //
+            // 风险与兜底：若同名那份其实不是同一内容（用户另存了同名文件），
+            // 会丢掉回收站里这一份。所以只在**同名**时收敛；不同名说明是另一个文件，
+            // 仍照常搬出并改名（与旧行为一致）。
+            val liveSameFile = !isSyno && withContext(Dispatchers.IO) {
+                sameNameAlreadyAt(origin, item.name)
+            }
             // 本地这条返回「恢复到哪个绝对路径」：认领回来的孤儿没有原路径，会被放到下载目录，
             // 提示里要显示真实落点，而不是拿空路径去猜。
-            val restoredPath = withContext(Dispatchers.IO) {
-                when (state.recycleContext) {
-                    FileContext.SYNO ->
+            val restoredPath = if (liveSameFile) {
+                // 已经是同一份：不再搬。返回原路径作为「落点」用于提示。
+                withContext(Dispatchers.IO) { runCatching { local.deleteRecycleItems(listOf(item)) } }
+                origin
+            } else withContext(Dispatchers.IO) {
+                when {
+                    isSyno ->
                         if (state.session?.let { dsm.restoreRecycleItem(it, item) } == true) item.originalPath else null
                     else -> local.restoreRecycle(item)
                 }
             }
             val ok = restoredPath != null
+            if (!isSyno && origin.isNotBlank()) {
+                // 成功（含「原位置已有同一份」这条收敛路径）：标记摘掉、待观察条目删掉；
+                // 失败：文件没动、原路径仍为空，若系统相册随后真写回，那确实是新的一次恢复，
+                // 所以把观察**放开**继续监测。
+                if (ok) {
+                    CloudRestoreMarks.clear(app, origin)
+                    // **再按文件名兜一层。**
+                    //
+                    // 标记的键是「删除那一刻的绝对路径」，而还原可能落到另一个路径
+                    // （同名 → `xxx (1).jpg`；孤儿 → 下载目录）。只按原路径摘，
+                    // 用户看到的就是「还原完成了，感叹号还在」。
+                    // 用户的心智是「我从回收站拿回来了，别再提示我」，
+                    // 所以同名的标记一并摘掉。
+                    CloudRestoreMarks.clearByName(app, item.name)
+                    CloudRestoreWatch.completeWatch(app, listOf(origin))
+                } else {
+                    CloudRestoreWatch.resumeWatch(app, listOf(origin))
+                }
+            }
             val destParent = displayParent(restoredPath ?: item.originalPath, state.localRoot)
             state = state.copy(
                 message = if (ok) "已还原「${item.name}」到 $destParent" else
@@ -455,7 +518,8 @@ internal fun AppViewModel.restoreRecycle(item: RecycleItem) {
                 // 还原后重读清单同样走 IO：这一步和进入页面时的读盘是同一种开销。
                 val items = withContext(Dispatchers.IO) { readLocalRecycle() }
                 state = state.copy(recycleItems = items)
-                if (ok && restoredPath != null) {
+                // ok 已经等价于 restoredPath != null；再判一次会被编译器标为恒真。
+            if (ok) {
                     // 立即把还原项增量插回缓存：全盘扫描要几秒到几十秒，
                     // 只靠 refreshLocal 会让用户回到原位置时看不到刚恢复的文件。
                     // 用实际落点而不是原路径——重名时文件已经被改成「xxx (1)」，
@@ -482,18 +546,20 @@ internal fun AppViewModel.restoreRecycle(item: RecycleItem) {
      */
 internal fun AppViewModel.localEntryOf(item: RecycleItem, path: String = item.originalPath): FileEntry? {
         if (item.isFolder || path.isBlank()) return null
-        val now = System.currentTimeMillis()
+        // 还原不修改修改时间（用户 2026-12-17）：沿用条目记录的原始修改时间，
+        // 不能用 System.currentTimeMillis()，否则缓存插回的条目时间显示为「现在」。
+        val modified = item.modifiedAt.takeIf { it > 0 } ?: System.currentTimeMillis()
         val name = path.trimEnd('/').substringAfterLast('/')
         return FileEntry(
             id = path,
             name = name,
             kind = FileKinds.of(name),
             sizeLabel = LocalRepository.formatSize(item.sizeBytes),
-            timeLabel = LocalRepository.formatStamp(now),
+            timeLabel = LocalRepository.formatStamp(modified),
             folder = displayParent(path, state.localRoot),
             path = path,
             sizeBytes = item.sizeBytes,
-            modified = now
+            modified = modified
         )
     }
 
@@ -501,12 +567,14 @@ internal fun AppViewModel.localEntryOf(item: RecycleItem, path: String = item.or
     /** 刚还原的本地文件夹 → 缓存条目；[path] 同样是实际落点。 */
 internal fun AppViewModel.localFolderOf(item: RecycleItem, path: String = item.originalPath): FolderCard? {
         if (!item.isFolder || path.isBlank()) return null
+        // 同上：还原后文件夹的修改时间保持原值，不写成当前时间。
+        val modified = item.modifiedAt.takeIf { it > 0 } ?: System.currentTimeMillis()
         return FolderCard(
             name = path.trimEnd('/').substringAfterLast('/'),
             meta = "",
             kind = FileKind.FOLDER,
             path = path,
-            date = LocalRepository.formatStamp(System.currentTimeMillis()),
+            date = LocalRepository.formatStamp(modified),
             count = item.childCount
         )
     }
@@ -599,10 +667,23 @@ internal fun AppViewModel.restoreRecycleMany(items: List<RecycleItem>) {
                 recycleSelected = emptySet(), recycleSelecting = false,
                 localTaskLabel = "正在还原 $total 项…", localTaskRunning = true
             )
+            val isSyno = state.recycleContext == FileContext.SYNO
+            val app = getApplication<Application>()
+            // **批量还原同样要先暂停观察、成功后摘标记。**
+            //
+            // 早先这里完全没有这段：单条 restoreRecycle 有、批量没有，
+            // 于是多选还原后感叹号留在原地，随后本地扫描又把刚恢复出来的那份
+            // 当成「系统相册写回」再标一次——用户看到的就是
+            // 「还原时不但不消除标记，还出现两个一样的标记文件」。
+            val origins = items.map { it.originalPath }.filter { it.isNotBlank() }
+            if (!isSyno && origins.isNotEmpty()) {
+                CloudRestoreWatch.suspendWatch(app, origins)
+            }
             var ok = 0
             var failed = 0
             var done = 0
             val failedIds = mutableListOf<String>()
+            val failedOrigins = mutableListOf<String>()
             // 每条实际落点：重名时会被改成「xxx (1)」，孤儿会落到下载目录，
             // 增量插回缓存必须用这个而不是 originalPath。
             val restoredPaths = HashMap<String, String>()
@@ -613,23 +694,51 @@ internal fun AppViewModel.restoreRecycleMany(items: List<RecycleItem>) {
                         items.forEach {
                             if (session != null && dsm.restoreRecycleItem(session, it)) ok++ else {
                                 failed++; failedIds += it.trashPath
+                                failedOrigins += it.originalPath
                             }
                             publishLocalTaskProgress("正在还原", ++done, total)
                         }
                     }
                     else -> items.forEach {
-                        val dest = local.restoreRecycle(it)
+                        // **与单条还原同一判据：原路径已有同名文件就不再搬第二份。**
+                        //
+                        // 批量这一路是「同类遗漏」的典型：单条还原早就做过收敛，
+                        // 批量却直接 `local.restoreRecycle(it)`，于是每次都会搬出
+                        // `xxx (1).jpg` / `xxx (1).mp4` —— 用户报的「还原产生重复文件」
+                        // 在多选还原时 100% 复现。
+                        val alreadyThere = sameNameAlreadyAt(it.originalPath, it.name)
+                        val dest = if (alreadyThere) {
+                            // 已经在原位置：删掉库里这条，落点按原路径报。
+                            runCatching { local.deleteRecycleItems(listOf(it)) }
+                            it.originalPath
+                        } else {
+                            local.restoreRecycle(it)
+                        }
                         if (dest != null) {
                             ok++
                             restoredPaths[it.trashPath] = dest
                         } else {
                             failed++; failedIds += it.trashPath
+                            failedOrigins += it.originalPath
                         }
                         publishLocalTaskProgress("正在还原", ++done, total)
                     }
                 }
             }
             val restored = items.filter { it.trashPath !in failedIds }
+            if (!isSyno && origins.isNotEmpty()) {
+                // 成功的：摘标记 + 删待观察条目；失败的：放开观察（文件没动，
+                // 系统相册随后真写回算新的一次）。
+                val okOrigins = restored.map { it.originalPath }.filter { it.isNotBlank() }
+                if (okOrigins.isNotEmpty()) {
+                    okOrigins.forEach { CloudRestoreMarks.clear(app, it) }
+                    // 同单条：按文件名兜底，覆盖「还原后落到改名路径 / 下载目录」的情况。
+                    restored.forEach { CloudRestoreMarks.clearByName(app, it.name) }
+                    CloudRestoreWatch.completeWatch(app, okOrigins)
+                }
+                val failOrigins = failedOrigins.filter { it.isNotBlank() }
+                if (failOrigins.isNotEmpty()) CloudRestoreWatch.resumeWatch(app, failOrigins)
+            }
             if (state.recycleContext == FileContext.SYNO && restored.isNotEmpty()) {
                 withContext(Dispatchers.IO) { synoRecycleIndex.remove(restored.map { it.trashPath }) }
             }

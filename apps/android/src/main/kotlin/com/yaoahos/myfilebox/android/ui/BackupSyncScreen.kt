@@ -37,9 +37,6 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -49,7 +46,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -390,7 +386,7 @@ fun BackupSyncScreen(state: MyFileBoxState, vm: AppViewModel) {
                     )
                 }
             },
-            confirmButton = { TextButton(onClick = { intervalDialog = false }) { Text("取消") } }
+            confirmButton = { DialogTextButton(text = "取消", onClick = { intervalDialog = false }) }
         )
     }
 
@@ -405,12 +401,12 @@ fun BackupSyncScreen(state: MyFileBoxState, vm: AppViewModel) {
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                DialogTextButton(text = "清除", onClick = {
                     confirmClear = false
                     vm.clearSyncConfig()
-                }) { Text("清除") }
+                })
             },
-            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } }
+            dismissButton = { DialogTextButton(text = "取消", onClick = { confirmClear = false }) }
         )
     }
 
@@ -493,11 +489,13 @@ private fun PasswordDialog(
         onDismiss = onDismiss,
         spacing = 9.dp,
         confirmButton = {
-            Button(
-                onClick = { onConfirm(first) },
+            // 统一走弹窗主按钮（40dp）：裸 Button 会因最小触控高度变成 48dp，
+            // 与默认的「取消」按钮并排时上下错位。
+            DialogPrimaryButton(
+                text = confirmLabel,
                 enabled = !busy && first.length >= BackupCrypto.MIN_PASSWORD_LENGTH && (!confirmTwice || first == second),
-                shape = RoundedCornerShape(12.dp)
-            ) { Text(confirmLabel) }
+                onClick = { onConfirm(first) }
+            )
         }
     ) {
         // 高度与滚动由 FormDialog 统一处理：键盘把窗口压矮时内容自己滚动，
@@ -553,11 +551,11 @@ private fun SyncConfigDialog(
         onDismiss = onDismiss,
         spacing = 9.dp,
         confirmButton = {
-            Button(
-                onClick = { onSave(host, port, path, user, pass, secure, cipher) },
+            DialogPrimaryButton(
+                text = "保存",
                 enabled = host.isNotBlank() && (sync.hasCipher || cipher.length >= BackupCrypto.MIN_PASSWORD_LENGTH),
-                shape = RoundedCornerShape(12.dp)
-            ) { Text("保存并开启") }
+                onClick = { onSave(host, port, path, user, pass, secure, cipher) }
+            )
         }
     ) {
         OutlinedTextField(
@@ -787,7 +785,7 @@ private fun CloudRestoreDialog(
                                             listOfNotNull(
                                                 file.deviceId.takeIf { it.isNotBlank() }?.let { "短码 $it" },
                                                 if (file.modified > 0L) formatSyncTime(file.modified) else "时间未知"
-                                            ).joinToString(" · "),
+                                            ).joinToString(META_SEP),
                                             fontSize = 11.sp,
                                             color = MutedText
                                         )
@@ -830,11 +828,13 @@ private fun CloudRestoreDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { chosen?.let { onRestore(it, cipher) } }, enabled = ready) {
-                Text("恢复")
-            }
+            DialogTextButton(
+                text = "恢复",
+                enabled = ready,
+                onClick = { chosen?.let { onRestore(it, cipher) } }
+            )
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        dismissButton = { DialogTextButton(text = "取消", onClick = onDismiss) }
     )
 }
 
@@ -847,7 +847,11 @@ private fun DeviceNameDialog(current: String, onDismiss: () -> Unit, onConfirm: 
         onDismiss = onDismiss,
         spacing = 8.dp,
         confirmButton = {
-            TextButton(onClick = { onConfirm(text) }, enabled = text.isNotBlank()) { Text("保存") }
+            DialogPrimaryButton(
+                text = "保存",
+                enabled = text.isNotBlank(),
+                onClick = { onConfirm(text) }
+            )
         }
     ) {
         OutlinedTextField(

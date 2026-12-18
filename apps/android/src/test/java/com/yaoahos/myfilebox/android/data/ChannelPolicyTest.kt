@@ -42,6 +42,23 @@ class ChannelPolicyTest {
     }
 
     @Test
+    fun `中继升级是优化而不是阻塞：只有不可达的内网端点才挡住请求`() {
+        val relay = "https://example.cn6.quickconnect.cn"
+        // 中继端点任何位置都可用 → 绝不能挡住请求（否则每次进目录都先重登一遍）。
+        assertFalse(blocksRequest(relay, onLanTransport = true))
+        assertFalse(blocksRequest(relay, onLanTransport = false))
+        // 内网地址还在局域网 → 可直接用，不挡。
+        assertFalse(blocksRequest("https://192.168.1.10:5001", onLanTransport = true))
+        // 内网地址已离开局域网 → 一定连不上，必须挡。
+        assertTrue(blocksRequest("https://192.168.1.10:5001", onLanTransport = false))
+        assertFalse(blocksRequest("", onLanTransport = false))
+        // 注意：它仍可能被 needsChannelRepair 判成「该升级」，但两者语义不同 ——
+        // 「该升级」由后台任务处理，「该阻塞」才是让用户等待的那一类。
+        assertTrue(needsChannelRepair(relay, onLanTransport = true, relay = true))
+        assertFalse(blocksRequest(relay, onLanTransport = true))
+    }
+
+    @Test
     fun `relay endpoint upgrades whenever back on lan`() {
         // 中继地址跨网络可达，不在局域网时不该拦（先重解析等于每次切网白等十几秒）。
         val relay = "https://example.cn6.quickconnect.cn"

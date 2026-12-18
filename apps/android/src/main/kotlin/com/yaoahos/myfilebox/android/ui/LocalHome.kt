@@ -1,5 +1,15 @@
 package com.yaoahos.myfilebox.android.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,7 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.FilterList
-import androidx.compose.material.icons.outlined.NoteAdd
+import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.Audiotrack
@@ -44,7 +54,7 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Logout
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -71,7 +81,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Videocam
-import androidx.compose.material.icons.outlined.ViewList
+import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.SelectAll
@@ -80,7 +90,6 @@ import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.ui.window.Dialog
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -99,7 +108,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -118,7 +126,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.rememberScrollState
@@ -157,7 +164,10 @@ internal fun LocalHome(state: MyFileBoxState, vm: AppViewModel) {
     val filterOn = state.homeNameFilter.isNotBlank() || state.homeExtensionFilter.isNotBlank()
     val filteringHome = filterOn && sortedLocalFolders.isEmpty() && sortedRootFiles.isEmpty()
     // 网格列数在这里读一次，下面的 LazyColumn 内容 lambda 里好按行切块。
-    val gridColumns = if (LocalConfiguration.current.screenWidthDp >= 600) 6 else 4
+    // 口径统一走 [homeGridColumns]（按屏宽反推，与目录页的宫格一致）：
+    // 之前写死「>=600dp 就 6 列」，平板竖屏(700dp)与手机横屏(851dp)都是 6 列，
+    // 而目录页宫格是 5~7 列 —— 同一块内容在两个页面列数不一致，切换时明显跳动。
+    val gridColumns = homeGridColumns()
     Box(Modifier.fillMaxSize()) {
     AppPullToRefreshBox(
         isRefreshing = state.refreshing,
@@ -198,7 +208,8 @@ internal fun LocalHome(state: MyFileBoxState, vm: AppViewModel) {
                             Box(
                                 Modifier
                                     .size(40.dp)
-                                    .pressScale(pasteInteraction)
+                                    // 与浏览页粘贴按钮同口径：按压给淡片，不再只有几乎不可见的缩放。
+                                    .pressFeedback(pasteInteraction, radius = 20.dp, pressedScale = 0.94f)
                                     .hapticCombinedClickable(
                                         interactionSource = pasteInteraction,
                                         indication = null,
@@ -314,8 +325,11 @@ internal fun LocalHome(state: MyFileBoxState, vm: AppViewModel) {
                 vm,
                 Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 18.dp, bottom = 18.dp)
-                    .navigationBarsPadding()
+                    // 底栏是浮在页面之上的固定胶囊（62dp + 12dp + 导航栏），
+                    // 原来只垫 18dp + navigationBarsPadding，FAB 正好落在底栏背后被整颗盖住
+                    //（用户 2026-12-18：首页右下角的添加按钮不见了）。
+                    // 改用与列表底部留白同一个口径 bottomBarClearance()，落在底栏上方 8dp。
+                    .padding(end = 18.dp, bottom = bottomBarClearance())
             )
         }
     }
@@ -334,7 +348,7 @@ internal fun HomeSelectionBar(state: MyFileBoxState, vm: AppViewModel, modifier:
     SelectionActionBar(
         actions = listOf(
             SelectionAction(Icons.Outlined.ContentCopy, "复制", enabled = hasSelection) { vm.stageHomeClipboard(false) },
-            SelectionAction(Icons.Outlined.DriveFileMove, "移动", enabled = hasSelection) { vm.stageHomeClipboard(true) },
+            SelectionAction(Icons.AutoMirrored.Outlined.DriveFileMove, "移动", enabled = hasSelection) { vm.stageHomeClipboard(true) },
             SelectionAction(Icons.Outlined.Delete, "删除", enabled = hasSelection, danger = true) { vm.deleteHomeSelection() },
             SelectionAction(Icons.Outlined.MoreHoriz, "更多", enabled = hasSelection) { showMore = true }
         ),
@@ -489,12 +503,10 @@ private fun LocalAccessBanner(vm: AppViewModel) {
     if (showPermission) {
         AlertDialog(
             onDismissRequest = { showPermission = false },
-            title = { Text("需要文件访问权限") },
+            title = { Text("需要文件访问权限", fontWeight = FontWeight.Bold) },
             text = { Text("MyFileBox 需要“所有文件访问权限”才能显示本机文件夹和文件。下一步会打开系统授权页，请选择 MyFileBox 并允许访问。") },
-            confirmButton = {
-                TextButton(onClick = { showPermission = false; vm.requestLocalAccess() }) { Text("去授权") }
-            },
-            dismissButton = { TextButton(onClick = { showPermission = false }) { Text("取消") } }
+            confirmButton = { DialogTextButton(text = "去授权", recommended = true, onClick = { showPermission = false; vm.requestLocalAccess() }) },
+            dismissButton = { DialogTextButton(text = "取消", onClick = { showPermission = false }) }
         )
     }
 }
@@ -511,13 +523,18 @@ internal fun SectionViewToggle(state: MyFileBoxState, vm: AppViewModel, key: Str
     val enabled = !state.homeSelecting
     // 与内部层级的切换按钮保持同一套样式：onSurface + 21dp，
     // 触控区统一 40dp（裸 IconButton 带 48dp 最小触控区，会把首页标题栏撑高）。
+    val interaction = remember { MutableInteractionSource() }
     IconButton(
         onClick = { vm.toggleView(tab) },
         enabled = enabled,
-        modifier = Modifier.size(40.dp)
+        interactionSource = interaction,
+        // 按钮点击要有淡片反馈（原先裸 IconButton 的 ripple 很浅、轻点几乎看不到）。
+        modifier = Modifier
+            .size(40.dp)
+            .pressFeedback(interaction, enabled = enabled, radius = 20.dp, pressedScale = 0.94f)
     ) {
         Icon(
-            if (grid) Icons.Outlined.ViewList else Icons.Outlined.GridView,
+            if (grid) Icons.AutoMirrored.Outlined.ViewList else Icons.Outlined.GridView,
             contentDescription = if (grid) "切换为列表" else "切换为宫格",
             tint = if (enabled) MaterialTheme.colorScheme.onSurface
             else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
@@ -568,7 +585,7 @@ private fun HomeCreateFab(vm: AppViewModel, modifier: Modifier = Modifier) {
                     folderName = ""
                     showNewFolder = true
                 },
-                SelectionAction(Icons.Outlined.NoteAdd, "新建文件") {
+                SelectionAction(Icons.AutoMirrored.Outlined.NoteAdd, "新建文件") {
                     expanded = false
                     fileName = ""
                     showNewFile = true
@@ -581,7 +598,7 @@ private fun HomeCreateFab(vm: AppViewModel, modifier: Modifier = Modifier) {
     if (showNewFolder) {
         AlertDialog(
             onDismissRequest = { showNewFolder = false },
-            title = { Text("新建文件夹") },
+            title = { Text("新建文件夹", fontWeight = FontWeight.Bold) },
             text = {
                 OutlinedTextField(
                     value = folderName,
@@ -594,21 +611,23 @@ private fun HomeCreateFab(vm: AppViewModel, modifier: Modifier = Modifier) {
                 )
             },
             confirmButton = {
-                TextButton(
+                DialogTextButton(
+                    text = "创建",
+                    recommended = true,
                     enabled = folderName.isNotBlank(),
                     onClick = {
                         vm.createFolder(folderName, vm.state.localRoot)
                         showNewFolder = false
                     }
-                ) { Text("创建") }
+                )
             },
-            dismissButton = { TextButton(onClick = { showNewFolder = false }) { Text("取消") } }
+            dismissButton = { DialogTextButton(text = "取消", onClick = { showNewFolder = false }) }
         )
     }
     if (showNewFile) {
         AlertDialog(
             onDismissRequest = { showNewFile = false },
-            title = { Text("新建文件") },
+            title = { Text("新建文件", fontWeight = FontWeight.Bold) },
             text = {
                 OutlinedTextField(
                     value = fileName,
@@ -621,15 +640,17 @@ private fun HomeCreateFab(vm: AppViewModel, modifier: Modifier = Modifier) {
                 )
             },
             confirmButton = {
-                TextButton(
+                DialogTextButton(
+                    text = "创建",
+                    recommended = true,
                     enabled = fileName.isNotBlank(),
                     onClick = {
                         vm.createFile(fileName, vm.state.localRoot)
                         showNewFile = false
                     }
-                ) { Text("创建") }
+                )
             },
-            dismissButton = { TextButton(onClick = { showNewFile = false }) { Text("取消") } }
+            dismissButton = { DialogTextButton(text = "取消", onClick = { showNewFile = false }) }
         )
     }
 }
@@ -661,13 +682,18 @@ private fun MiniFileCard(file: FileEntry, onClick: () -> Unit) {
             Icon(fileIcon(file.kind), null, tint = tint.second, modifier = Modifier.size(21.dp))
         }
         Text(
+            // 英文长名要插断点才能按字符换行（零宽，不污染复制文本）。
             file.name,
-            fontSize = 12.sp,
+            // 用户 2026-12-17：「宫格展示时图标与标题的行距太大显得很空」。
+            // 原版这里是 12.sp 且**不设 lineHeight**（用字体默认行高，约 1.33 倍 ≈ 16sp
+            // 但行框只按字高排版）。这里加过 `lineHeight = 16.sp`，把行框显式抬高了，
+            // 于是标题与图标之间多出一段空隙。现在回到「不显式指定行高」。
+            // 断行仍走全局口径（[wrapAnywhereStyle] 只覆写断行策略，不改字号）。
+            style = wrapAnywhereStyle(fontSize = 12.sp),
             fontWeight = FontWeight.SemiBold,
-            maxLines = 2,
-            minLines = 2,
+            // 用户 2026-12-17：「网格标题固定 1 行截断」。
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            lineHeight = 16.sp,
             modifier = Modifier.padding(top = 4.dp, start = 1.dp, end = 1.dp)
         )
         FileMetaLine(file, Modifier.padding(start = 1.dp, top = 1.dp), grid = true)
@@ -738,12 +764,15 @@ fun LazyListScope.recentGroupsItems(
                         Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        group.chunked(4).forEach { row ->
+                        // 分类页宫格同样按屏宽自适应（之前写死 4 列，平板上一格被拉得很宽）。
+                        // 与首页、目录页共用同一套列数口径，切换时不会跳动。
+                        val categoryColumns = categoryGridColumns()
+                        group.chunked(categoryColumns).forEach { row ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 row.forEach { file ->
                                     Box(Modifier.weight(1f)) { MiniFileCard(file) { onClick(file) } }
                                 }
-                                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                                repeat(categoryColumns - row.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
                     }
@@ -779,9 +808,38 @@ private fun CategoryCard(state: MyFileBoxState, vm: AppViewModel) {
         if (order.isEmpty()) categories
         else categories.sortedBy { order.indexOf(it.name).let { i -> if (i < 0) Int.MAX_VALUE else i } }
     }
-    val shown = if (expanded) ordered else ordered.take(4)
+    // 第一行 4 项常驻，其余行只在展开时出现（带展开 / 收起动画，见下方）。
+    val firstRow = ordered.take(4)
+    val extraRows = ordered.drop(4).chunked(4)
     // 分类分组与收藏同样走 ViewModel 的跨页面缓存：切底栏不再对全盘文件重跑 groupBy。
     val buckets = vm.homeDerived()
+    val renderRow: @Composable (List<CategoryItem>) -> Unit = { row ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            row.forEach { item ->
+                val isFavorite = item.special == "favorite"
+                val isRecent = item.special == "recent"
+                val recentItems = state.recentFiles
+                val items = when {
+                    isFavorite -> buckets.favorites
+                    isRecent -> recentItems
+                    item.kind == FileKind.IMAGE -> state.photos
+                    item.kind == FileKind.UNKNOWN -> state.localFiles
+                    else -> buckets.byKind[item.kind].orEmpty()
+                }
+                val countLabel = when {
+                    isFavorite -> "${items.size} 项"
+                    isRecent -> "${recentItems.size} 项"
+                    else -> "${state.categoryCounts[item.kind] ?: 0} 项"
+                }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    CategoryTile(item.name, countLabel, item.icon, item.tint) {
+                        if (isFavorite) vm.openFavorites(FileContext.LOCAL)
+                        else vm.openLocalCategory(item.name, items, groupByDate = isRecent)
+                    }
+                }
+            }
+        }
+    }
     Column(
         Modifier
             .padding(top = 8.dp)
@@ -789,33 +847,27 @@ private fun CategoryCard(state: MyFileBoxState, vm: AppViewModel) {
             .padding(horizontal = 20.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(MaterialTheme.colorScheme.surface)
+            // 与设置分区同一口径：底色回到接近纯白，靠页面底明度差分层，不加描边
+            // （用户 2026-12-18：「底色还原成之前版本的白色，不带框线」）。
             .padding(vertical = 10.dp)
     ) {
-        shown.chunked(4).forEach { row ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                row.forEach { item ->
-                    val isFavorite = item.special == "favorite"
-                    val isRecent = item.special == "recent"
-                    val recentItems = state.recentFiles
-                    val items = when {
-                        isFavorite -> buckets.favorites
-                        isRecent -> recentItems
-                        item.kind == FileKind.IMAGE -> state.photos
-                        item.kind == FileKind.UNKNOWN -> state.localFiles
-                        else -> buckets.byKind[item.kind].orEmpty()
-                    }
-                    val countLabel = when {
-                        isFavorite -> "${items.size} 项"
-                        isRecent -> "${recentItems.size} 项"
-                        else -> "${state.categoryCounts[item.kind] ?: 0} 项"
-                    }
-                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        CategoryTile(item.name, countLabel, item.icon, item.tint) {
-                            if (isFavorite) vm.openFavorites(FileContext.LOCAL)
-                            else vm.openLocalCategory(item.name, items, groupByDate = isRecent)
-                        }
-                    }
-                }
+        renderRow(firstRow)
+        // 展开 / 收起补动画（用户 2026-12-17：「展开收起分类太直白了没有动画」）：
+        // 新增的行按卡片高度展开 / 收起并淡入淡出，不再瞬间出现或消失。
+        // 时长沿用 MotionTokens 的状态变化档（入场 180ms / 出场 150ms，FastOutSlowIn）。
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(
+                animationSpec = tween(MotionTokens.STATE_ENTER_MS, easing = MotionTokens.Easing),
+                expandFrom = Alignment.Top
+            ) + fadeIn(tween(MotionTokens.STATE_ENTER_MS, easing = MotionTokens.Easing)),
+            exit = shrinkVertically(
+                animationSpec = tween(MotionTokens.STATE_EXIT_MS, easing = MotionTokens.Easing),
+                shrinkTowards = Alignment.Top
+            ) + fadeOut(tween(MotionTokens.STATE_EXIT_MS, easing = MotionTokens.Easing))
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                extraRows.forEach { row -> renderRow(row) }
             }
         }
         if (categories.size > 4) {
@@ -824,19 +876,43 @@ private fun CategoryCard(state: MyFileBoxState, vm: AppViewModel) {
             // `heightIn(min = 0.dp)` 会被它自己的 sizeIn 覆盖（modifier 先于内部约束应用），
             // 于是一个 12sp 的「展开分类」仍被撑成 40~48dp 高，卡片底部一大片空白
             // —— 用户反馈的「展开分类上下空隙太大」正是这个，改 contentPadding 无效。
-            // 改为自绘的紧凑按钮：高度只由文字行高 + 3dp padding 决定，按压反馈仍走同一套。
+            // 改为自绘的紧凑按钮：高度只由文字行高 + padding 决定，按压反馈仍走同一套。
             val expandInteraction = remember { MutableInteractionSource() }
-            Text(
-                if (expanded) "收起分类" else "展开分类",
-                style = CategoryTextStyle,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
+            Box(
+                Modifier
                     .align(Alignment.CenterHorizontally)
                     .clip(RoundedCornerShape(9.dp))
                     .pressFeedback(expandInteraction, radius = 9.dp)
                     .hapticClickable(expandInteraction, onClick = vm::toggleCategoryExpanded)
-                    .padding(horizontal = 9.dp, vertical = 3.dp)
-            )
+                    // 用户 2026-12-17：「展开分类收起分类按钮上下行高调大一点，看着有点局促」。
+                    // 原本 vertical = 3dp，按钮几乎贴着上下内容；改为 7dp（横向仍 9dp）。
+                    // 仍是自绘紧凑按钮（不走 M3 TextButton），高度只由文字行高 + padding 决定。
+                    .padding(horizontal = 9.dp, vertical = 7.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                // 文案切换也走动画：淡入 + 轻微上移 / 淡出，不再硬切文字。
+                AnimatedContent(
+                    targetState = expanded,
+                    transitionSpec = {
+                        (fadeIn(tween(MotionTokens.STATE_ENTER_MS, easing = MotionTokens.Easing)) +
+                            slideInVertically(
+                                tween(MotionTokens.STATE_ENTER_MS, easing = MotionTokens.Easing)
+                            ) { it / 2 }).togetherWith(
+                            fadeOut(tween(MotionTokens.STATE_EXIT_MS, easing = MotionTokens.Easing)) +
+                                slideOutVertically(
+                                    tween(MotionTokens.STATE_EXIT_MS, easing = MotionTokens.Easing)
+                                ) { -it / 2 }
+                        )
+                    },
+                    label = "category-expand-label"
+                ) { open ->
+                    Text(
+                        if (open) "收起分类" else "展开分类",
+                        style = CategoryTextStyle,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
         }
     }
 }

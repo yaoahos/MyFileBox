@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.toArgb
 import com.yaoahos.myfilebox.android.ui.theme.MIN_WALLPAPER_SDK
 import com.yaoahos.myfilebox.android.ui.theme.contrastRatio
 import com.yaoahos.myfilebox.android.ui.theme.isSystemWallpaperChange
+import com.yaoahos.myfilebox.android.ui.theme.seedScore
 import com.yaoahos.myfilebox.android.ui.theme.seedToPrimary
 import com.yaoahos.myfilebox.android.ui.theme.toneForPrimary
 import org.junit.Assert.assertEquals
@@ -61,6 +62,43 @@ class ThemeColorTest {
             val delta = abs(hueOf(toned) - hueOf(source))
             assertTrue("色相不应明显偏移：$source", min(delta, 360f - delta) < 12f)
         }
+    }
+
+    @Test
+    fun `亮黄绿压暗后仍守住白字对比与色相`() {
+        // 白字 4.5:1 是硬约束：高饱和黄绿压暗后明度必然落在 0.29~0.34，
+        // 这里守住对比度与色相，色表本身的「沉稳化」由 AccentColorTest 覆盖。
+        listOf(
+            0xFF06B6D4.toInt(), // 青
+            0xFF10B981.toInt(), // 翡翠
+            0xFF65A30D.toInt(), // 青柠（沉稳版 lime-600）
+            0xFFCA8A04.toInt()  // 黄（沉稳版 yellow-600）
+        ).forEach { source ->
+            val toned = toneForPrimary(source)
+            assertTrue(
+                "白字对比不足：#%06X".format(toned and 0xFFFFFF),
+                contrastWithWhite(toned) >= 4.5
+            )
+            val delta = abs(hueOf(toned) - hueOf(source))
+            assertTrue(
+                "亮色色相偏移：#%06X -> #%06X".format(source and 0xFFFFFF, toned and 0xFFFFFF),
+                min(delta, 360f - delta) < 12f
+            )
+        }
+    }
+
+    @Test
+    fun `动态取色偏好中等明度而非接近白的高光`() {
+        // 同样饱和的浅天蓝（明度 0.8）与正蓝（明度 0.45），应选正蓝，
+        // 避免壁纸高光把界面主色带成发飘的浅色。
+        val paleBlue = 0xFFB8DCF5.toInt()
+        val trueBlue = 0xFF2E7BC4.toInt()
+        assertTrue(
+            "高光浅色不应盖过正色：%.3f vs %.3f".format(
+                seedScore(paleBlue), seedScore(trueBlue)
+            ),
+            seedScore(trueBlue) > seedScore(paleBlue)
+        )
     }
 
     @Test

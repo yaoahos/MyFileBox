@@ -19,10 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,7 +89,9 @@ fun ScrollableDialogContent(
             content = content
         )
         if (hasMore) {
-            val surface = MaterialTheme.colorScheme.surfaceContainerHigh
+            // 渐变终点必须是弹窗实际底色（含 0.90 透明度），否则半透明弹窗底部
+            // 会浮着一条不透明的实心带。
+            val surface = dialogContainerColor()
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
@@ -139,7 +138,7 @@ fun FormDialog(
     confirmButton: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     spacing: Dp = 0.dp,
-    dismissButton: @Composable () -> Unit = { TextButton(onClick = onDismiss) { Text("取消") } },
+    dismissButton: @Composable () -> Unit = { DialogTextButton(text = "取消", onClick = onDismiss) },
     /**
      * 固定在内容区下方的区域（不随内容滚动）。用于「测试结果」这类出现后必须
      * 立刻看到、又不能把表单顶走的反馈——放进滚动区里，键盘一弹就只剩一条缝。
@@ -185,7 +184,7 @@ fun FormDialog(
     // ModalBottomSheet 长在主窗口里，insets 正常，imePadding 直接生效（传输选择器同款）。
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        containerColor = dialogContainerColor(),
         dragHandle = null
     ) {
         Column(

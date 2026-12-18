@@ -77,7 +77,19 @@ object ConfigBackup {
 
     // ---- 各分区下辖的偏好键（与 AppViewModel 的 loadPrefs / persist 一一对应）
     private val THEME_KEYS = listOf(
-        "theme_mode", "theme_accent", "theme_dynamic"
+        "theme_mode", "theme_accent", "theme_dynamic",
+        "theme_accent_adjust", "theme_accent_saturation", "theme_accent_brightness"
+    )
+
+    /**
+     * 以 Float 落盘的偏好键。
+     *
+     * 新设备 / 清空数据后恢复备份时，本机还没有这个键（`prefs.all[key]` 为 null），
+     * JSON 解出来是 Double；必须按这里登记的类型写回 putFloat，否则会走整数分支
+     * 变成 Long，滑块数值丢失且下次 `getFloat` 直接抛 ClassCastException。
+     */
+    private val FLOAT_KEYS = setOf(
+        "theme_accent_saturation", "theme_accent_brightness"
     )
     private val TABS_KEYS = listOf(
         "tab_order", "show_local", "show_syno", "show_net", "default_tab"
@@ -230,7 +242,13 @@ object ConfigBackup {
                     is Boolean -> editor.putBoolean(key, value)
                     is Int -> editor.putInt(key, value)
                     is Long -> editor.putLong(key, value)
-                    is Double -> editor.putLong(key, value.toLong())
+                    // 小数可能解成 Double 或 BigDecimal：统一按 Number 处理，
+                    // 登记的 Float 键必须写回 putFloat（否则会落成 Long/字符串）。
+                    is Number -> if (key in FLOAT_KEYS) {
+                        editor.putFloat(key, value.toFloat())
+                    } else {
+                        editor.putLong(key, value.toLong())
+                    }
                     is JSONArray -> editor.putStringSet(key, value.toStringSet())
                     else -> editor.putString(key, value?.toString().orEmpty())
                 }

@@ -25,6 +25,7 @@ import com.yaoahos.myfilebox.android.data.ConfigCloudSync
 import com.yaoahos.myfilebox.android.data.ConfigSyncScheduler
 import com.yaoahos.myfilebox.android.data.ConfigSyncStore
 import com.yaoahos.myfilebox.android.data.DeviceProfile
+import com.yaoahos.myfilebox.android.data.MediaIndexCleaner
 import com.yaoahos.myfilebox.android.data.PREFS_NAME
 import com.yaoahos.myfilebox.android.data.SyncInterval
 import com.yaoahos.myfilebox.android.data.SyncSettings
@@ -34,6 +35,7 @@ import com.yaoahos.myfilebox.android.data.itemMatchesFilter
 import com.yaoahos.myfilebox.android.data.filterVisible
 import com.yaoahos.myfilebox.android.data.hostLooksPrivate
 import com.yaoahos.myfilebox.android.data.needsChannelRepair
+import com.yaoahos.myfilebox.android.data.CloudRestoreWatch
 import com.yaoahos.myfilebox.android.data.LocalRepository
 import com.yaoahos.myfilebox.android.data.ExtractConflict
 import com.yaoahos.myfilebox.android.data.ArchivePasswordRequired
@@ -302,11 +304,37 @@ internal fun AppViewModel.deleteFiles(
             localTaskRunning = true
         )
         viewModelScope.launch {
+            // **按「实际删掉了哪几条」处理，不能只判断成功数 > 0。**
+            //
+            // 旧实现是 `local.recycle(items) > 0`：批量里只要有一条成功就当成整体成功，
+            // 于是提示「已移至回收站 · N 项」、并把**全部**条目从列表移除。
+            // 没删掉的那几条其实还躺在原处，用户刷新后看到「删除不生效、文件还在」，
+            // 再删一次时又因为回收站里已有一份/权限状态变化报「没有权限」。
+            //
+            // 现在回收站删除返回「成功条目」，界面只移除成功的那些，
+            // 失败的原样留着并给出明确提示——用户能直接再试，不会误以为删干净了。
+            var removedLocal: List<FileEntry> = emptyList()
+            // 图片宽高必须在删除**之前**采集：回收后原路径已空，晚了就只能拿到 0，
+            // 降分辨率回填便无法识别（2026-12-18 用户反馈）。
+            var restoreExpectations: List<CloudRestoreWatch.Expectation> = emptyList()
             val ok = withContext(Dispatchers.IO) {
                 when (ctx) {
-                    FileContext.LOCAL -> local.recycle(items) { done, doneTotal ->
-                        publishLocalTaskProgress("正在删除", done, doneTotal)
-                    } > 0
+                    FileContext.LOCAL -> {
+                        val media = items.filter {
+                            !it.isFolder && it.path.isNotBlank() &&
+                                (it.kind == FileKind.IMAGE || it.kind == FileKind.VIDEO)
+                        }
+                        val kinds = media.associate { it.path to it.kind }
+                        restoreExpectations = CloudRestoreWatch.expectationsOf(
+                            media.map { it.path to it.sizeBytes },
+                            images = { path -> kinds[path] == FileKind.IMAGE }
+                        )
+                        val moved = local.recycleDetailed(items) { done, doneTotal ->
+                            publishLocalTaskProgress("正在删除", done, doneTotal)
+                        }
+                        removedLocal = moved
+                        moved.isNotEmpty()
+                    }
                     FileContext.SYNO -> state.session?.let { dsm.delete(it, items.map { f -> f.path }) } ?: false
                     FileContext.NET -> {
                         val conn = state.connections.firstOrNull { it.id == (netIdOverride ?: state.browser?.netId) }
@@ -314,15 +342,21 @@ internal fun AppViewModel.deleteFiles(
                     }
                 }
             }
+            // 本地且部分失败：只移除成功的，剩余条目留在列表里让用户再试。
+            val stillThere = if (ctx == FileContext.LOCAL) items - removedLocal.toSet() else emptyList()
             state = state.copy(
                 localTaskRunning = false,
                 localTaskLabel = "",
                 selected = emptySet(),
                 selectionActive = false,
                 fileSheet = null,
-                message = if (ok) {
-                    if (ctx == FileContext.LOCAL) "已移至回收站 · ${items.size} 项" else "已删除 ${items.size} 项"
-                } else "删除失败"
+                message = when {
+                    !ok -> "删除失败"
+                    stillThere.isNotEmpty() ->
+                        "已移至回收站 ${removedLocal.size} 项，${stillThere.size} 项未能删除（可能正被占用或权限不足）"
+                    ctx == FileContext.LOCAL -> "已移至回收站 · ${items.size} 项"
+                    else -> "已删除 ${items.size} 项"
+                }
             )
             if (ok) {
                 // 删掉的条目不能继续留在收藏里：收藏页是按 favorites 集合重算的快照，
@@ -330,6 +364,7 @@ internal fun AppViewModel.deleteFiles(
                 val gonePaths = items.map { it.path.trimEnd('/') }.filter { it.isNotBlank() }.toSet()
                 val gone = items.flatMap { favoriteKeysOf(it) }.toSet() + gonePaths
                 if (gone.any { it in state.prefs.favorites } || gonePaths.any { it in state.synoFavoritePaths }) {
+                    bumpSynoFavoriteMutation()
                     state = state.copy(
                         prefs = state.prefs.copy(favorites = state.prefs.favorites - gone),
                         synoFavorites = state.synoFavorites.filter { favoriteKey(it) !in gone },
@@ -338,11 +373,34 @@ internal fun AppViewModel.deleteFiles(
                     persist()
                 }
                 if (ctx == FileContext.LOCAL) {
+                    // 本地图片 / 视频删完要观察一段时间：厂商云相册不认「第三方删文件」，
+                    // 会把本地副本消失当成「这台设备丢了」，从云端补回原路径。
+                    // 发现回填就打持久标记，图片 / 视频分类里显示感叹号并置顶。
+                    // 必须在移入回收站**之后**才有意义（文件已离开原路径）。
+                    // 只登记**确实搬成功**的那几条：失败的原处还在，登记它会被误判成回填。
+                    watchCloudRestore(removedLocal, restoreExpectations)
+                    // **同时把这几条从系统媒体库索引里摘掉。**
+                    //
+                    // 回收站只是把文件 rename 到 .trash，MediaStore 那一行并不会
+                    // 跟着消失（scanFile 对「路径已不存在」不清理索引）。不摘的话
+                    // 系统相册里会留下一条看得到、点开却无法播放的僵尸条目——
+                    // 用户原话「删除视频文件后，系统相册里还有残留显示但是无法播放」。
+                    //
+                    // 只处理图片与视频（相册的范围），只处理**真的搬成功**的条目
+                    // （失败的那几条文件还在原路径，删索引会连带删掉文件）。
+                    // 这一步在 IO 上、且全部静默失败，不影响删除结果。
+                    val mediaPaths = removedLocal
+                        .filter { !it.isFolder && MediaIndexCleaner.shouldClean(it.kind) }
+                        .map { it.path }
+                    if (mediaPaths.isNotEmpty()) {
+                        MediaIndexCleaner.forgetPaths(getApplication(), mediaPaths)
+                    }
                     // 增量更新瞬时生效（清单 14/20）；分类页由 applyLocalDelta→refreshLocal 重算，
                     // 不再闪现根目录（清单 1）。
+                    // 同样只移除成功的那几条——失败的要留在列表里让用户重试。
                     applyLocalDelta(
-                        removed = items.filter { !it.isFolder },
-                        removedFolders = items.filter { it.isFolder }.map {
+                        removed = removedLocal.filter { !it.isFolder },
+                        removedFolders = removedLocal.filter { it.isFolder }.map {
                             FolderCard(
                                 name = it.name, meta = "", kind = FileKind.FOLDER,
                                 path = it.path, date = it.timeLabel, count = it.childCount
@@ -409,7 +467,7 @@ internal suspend fun AppViewModel.reloadBrowserItems() {
         // 以前这里走 local.list(root)，刷新后要么把根目录灌进收藏、要么纹丝不动，
         // 于是取消收藏的条目要退出重进才消失。现在一律按集合重算。
         if (browser.favorites) {
-            val fresh = sortFiles(favoriteFiles(browser.ctx))
+            val fresh = sortFiles(favoriteFiles(browser.ctx), tabKey = sortTabKeyOf(browser.ctx))
             val current = state.browser
             if (current != null && current.favorites && current.ctx == browser.ctx) {
                 state = state.copy(browser = current.copy(items = fresh))
@@ -422,7 +480,7 @@ internal suspend fun AppViewModel.reloadBrowserItems() {
         val category = browser.localCategory
         if (browser.ctx == FileContext.LOCAL && category != null) {
             val fresh = filesForLocalCategory(category, localSnapshotOf()) ?: return
-            val ordered = if (category == "最近") fresh else sortFiles(fresh)
+            val ordered = if (category == "最近") fresh else sortFiles(fresh, tabKey = "local")
             val current = state.browser
             if (current != null && current.localCategory == category) {
                 state = state.copy(browser = current.copy(items = ordered))
@@ -444,7 +502,8 @@ internal suspend fun AppViewModel.reloadBrowserItems() {
         }
         val current = state.browser
         if (current != null && current.ctx == browser.ctx && current.location == browser.location) {
-            state = state.copy(browser = current.copy(items = sortFiles(items)))
+            // 按这一页所在端取排序：三个端各自独立，不能落到 local。
+            state = state.copy(browser = current.copy(items = sortFiles(items, tabKey = sortTabKeyOf(browser.ctx))))
         }
     }
 
@@ -496,7 +555,7 @@ internal fun AppViewModel.applyLocalDelta(
             val snapshot = localSnapshotOf().copy(files = files, folders = folders, counts = counts)
             val fresh = filesForLocalCategory(category, snapshot)
             if (fresh == null) browser.items
-            else if (category == "最近") fresh else sortFiles(fresh)
+            else if (category == "最近") fresh else sortFiles(fresh, tabKey = "local")
         } else browser?.items
         state = state.copy(
             localFiles = files,
@@ -513,4 +572,29 @@ internal fun AppViewModel.applyLocalDelta(
         )
         // 后台校准全量数据（不阻塞 UI）。
         refreshLocal()
+    }
+
+
+/**
+ * 本地删除成功后，把图片 / 视频登记进「云备份回填」的持久待观察清单。
+ *
+ * 只有图片与视频需要登记：文档、压缩包不在相册的同步范围里。
+ * 登记是**落盘**的（保留 7 天），之后每次本地扫描由 [CloudRestoreWatch.checkPending]
+ * 复核——这样几小时后、甚至重启之后才回填的也能被发现，不再受固定观察窗口限制。
+ *
+ * 图片额外采集宽高：云相册回填常是降分辨率版本，按字节数会比不出来。
+ */
+internal fun AppViewModel.watchCloudRestore(
+    items: List<FileEntry>,
+    expectations: List<CloudRestoreWatch.Expectation>
+) {
+        if (expectations.isEmpty()) return
+        val movedPaths = items.map { it.path.trimEnd('/') }.toSet()
+        val targets = expectations.filter { it.path in movedPaths }
+        if (targets.isEmpty()) return
+        val app = getApplication<Application>()
+        // 宽高已在删除前采好；这里只做锁 + 落盘，避免二次读盘读到空路径。
+        viewModelScope.launch(Dispatchers.IO) {
+            CloudRestoreWatch.watchAfterDelete(app, targets)
+        }
     }

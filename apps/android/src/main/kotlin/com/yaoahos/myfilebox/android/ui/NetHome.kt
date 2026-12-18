@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -41,7 +42,6 @@ import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.Audiotrack
-import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Link
@@ -71,7 +71,6 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Videocam
@@ -84,24 +83,19 @@ import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.ui.window.Dialog
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
-import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
@@ -238,7 +232,11 @@ internal fun NetHome(state: MyFileBoxState, vm: AppViewModel) {
                         Modifier.padding(horizontal = 20.dp),
                         verticalArrangement = Arrangement.spacedBy(9.dp)
                     ) {
-                        sortedConnections.chunked(2).forEach { row ->
+                        // 用户 2026-12-17：「网络连接适配平板」。
+                        // 原版写死 `chunked(2)`：平板横屏时两列各占约 500dp，
+                        // 卡片里的名字与协议缩在左上角、右半整片空。
+                        // 列数统一走 `netTileColumns()`（手机 2 / 平板按宽放宽）。
+                        sortedConnections.chunked(netTileColumns()).forEach { row ->
                             Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                                 row.forEach { connection ->
                                     NetworkTile(connection, Modifier.weight(1f), onClick = {
@@ -248,19 +246,38 @@ internal fun NetHome(state: MyFileBoxState, vm: AppViewModel) {
                                         vm.openConnection(connection)
                                     }, onEdit = { editing = connection })
                                 }
-                                if (row.size == 1) Spacer(Modifier.weight(1f))
+                                // 末行不满时补空位，避免最后一张卡片被 weight 拉宽。
+                                repeat(netTileColumns() - row.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
                     }
                 }
             } else {
                 item {
-                    Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                        sortedConnections.forEach { connection ->
-                            NetworkCard(connection, onClick = {
-                                pending = connection
-                                vm.openConnection(connection)
-                            }, onEdit = { editing = connection })
+                    // 列表模式同样要适配平板（原版恒单列，平板上一张卡片横跨整屏）。
+                    // 列数走 `listColumnsForWidth`，与首页 `FolderList`、目录页同一套口径。
+                    BoxWithConstraints(Modifier.padding(horizontal = 20.dp)) {
+                        val columns = listColumnsForWidth(maxWidth.value)
+                        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                            sortedConnections.chunked(columns).forEach { row ->
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                                ) {
+                                    row.forEach { connection ->
+                                        NetworkCard(
+                                            connection,
+                                            Modifier.weight(1f),
+                                            onClick = {
+                                                pending = connection
+                                                vm.openConnection(connection)
+                                            },
+                                            onEdit = { editing = connection }
+                                        )
+                                    }
+                                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                                }
+                            }
                         }
                     }
                 }
@@ -273,8 +290,8 @@ internal fun NetHome(state: MyFileBoxState, vm: AppViewModel) {
             onClick = { adding = true },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 18.dp, bottom = 18.dp)
-                .navigationBarsPadding()
+                // 与本地首页同一口径：落在悬浮底栏上方，不再被底栏盖住（用户 2026-12-18）。
+                .padding(end = 18.dp, bottom = bottomBarClearance())
         ) {
             Icon(Icons.Outlined.Add, "添加网络位置", modifier = Modifier.size(20.dp))
         }
@@ -344,15 +361,25 @@ private fun ProtocolIcon(protocol: String, size: androidx.compose.ui.unit.Dp = 2
 @Composable
 private fun NetworkCard(
     connection: NetworkConnection,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onEdit: () -> Unit
 ) {
+    // 按压亮片（用户 2026-12-17：网络连接没有触感亮片）。此前这里只有
+    // hapticCombinedClickable，indication=null 且未配 pressFeedback，点按完全无反馈。
+    val interaction = remember { MutableInteractionSource() }
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(MaterialTheme.colorScheme.surface)
-            .hapticCombinedClickable(onClick = onClick, onLongClick = onEdit)
+            // 与设置分区、分类卡片同一口径：接近纯白底色，靠页面底分层，不加描边
+            // （用户 2026-12-18：「底色还原成之前版本的白色，不带框线」）。
+            .pressFeedback(interaction, radius = 18.dp)
+            .hapticCombinedClickable(
+                interactionSource = interaction,
+                onClick = onClick, onLongClick = onEdit
+            )
             .padding(13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -391,10 +418,8 @@ private fun NetworkCard(
                 modifier = Modifier.padding(top = 2.dp)
             )
         }
-        IconButton(onClick = onEdit, modifier = Modifier.size(30.dp)) {
-            Icon(Icons.Outlined.Settings, "编辑连接", tint = MutedText, modifier = Modifier.size(17.dp))
-        }
-        Icon(Icons.Outlined.ChevronRight, null, tint = MutedText, modifier = Modifier.size(18.dp))
+        // 用户 2026-12-17：这两个按钮与手势功能重复，去掉（编辑改为长按整行）。
+        // **只删按钮，不动任何行高 / 间距。**
     }
 }
 
@@ -406,11 +431,17 @@ private fun NetworkTile(
     onClick: () -> Unit,
     onEdit: () -> Unit
 ) {
+    // 与 [NetworkCard] 同因补按压亮片（用户 2026-12-17）。
+    val interaction = remember { MutableInteractionSource() }
     Column(
         modifier
             .clip(RoundedCornerShape(20.dp))
             .background(MaterialTheme.colorScheme.surface)
-            .hapticCombinedClickable(onClick = onClick, onLongClick = onEdit)
+            .pressFeedback(interaction, radius = 20.dp)
+            .hapticCombinedClickable(
+                interactionSource = interaction,
+                onClick = onClick, onLongClick = onEdit
+            )
             .padding(13.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -422,10 +453,20 @@ private fun NetworkTile(
             ) {
                 ProtocolIcon(connection.protocol)
             }
+            // 用户 2026-12-17：宫格展示时连接类型标签挪到图标右侧（与列表的
+            // 胶囊标签同款）；列表 [NetworkCard] 本就是图标右侧文字的同行，无需改。
+            Text(
+                connection.protocol,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = onEdit, modifier = Modifier.size(28.dp)) {
-                Icon(Icons.Outlined.Settings, "编辑连接", tint = MutedText, modifier = Modifier.size(16.dp))
-            }
+            // 同 [NetworkCard]：去掉重复的设置按钮，编辑改为长按整块。
         }
         Text(
             connection.name,
@@ -434,12 +475,6 @@ private fun NetworkTile(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 10.dp)
-        )
-        Text(
-            connection.protocol,
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(top = 2.dp)
         )
         Text(
             connectionAddressLabel(connection),
@@ -459,20 +494,22 @@ private fun NetworkTile(
 }
 
 /**
- * 表单类弹窗的次要按钮：统一高度 40dp、圆角 12dp、1dp 描边。
- * 描边用文字色 28% 透明度而不是 outline：浅色背景上也能看出按钮边界，
- * 同时又不会像实心按钮那样跟「保存」抢视觉重心。
+ * 表单类弹窗次要按钮的三档语义（全应用口径，与 [DialogTextButton] 一致）。
+ *
+ * - ACCENT：主操作色，用于「测试」这类有实际动作但不写入的次要操作；
+ * - DANGER：错误色，用于删除；
+ * - NEUTRAL：中性灰，用于取消/关闭，视觉最弱。
  */
 private enum class DialogActionTone { ACCENT, DANGER, NEUTRAL }
 
 /**
- * 弹窗底部操作按钮：统一 40dp 高、12dp 圆角、等宽排布。
+ * 网络弹窗底部操作按钮 —— 直接委托给全局 [DialogTextButton]。
  *
- * 三档视觉层级，避免「测试」和「取消」长得一模一样（都是灰描边、灰字）：
- * - ACCENT：主色淡底 + 主色描边，用于「测试」这类有实际动作但不写入的次要操作；
- * - DANGER：红字红描边，用于删除；
- * - NEUTRAL：中性灰描边，用于取消/关闭，视觉最弱。
- * 保存是主色实心按钮，一眼即可区分主次。
+ * 用户 2026-12-18 反馈「网络位置的弹窗按钮风格不一致」：此前这里自绘了一套
+ * `OutlinedButton`（13.5sp、自定义 28% 描边、40dp），而其它弹窗走的是
+ * [DialogTextButton]（14sp、主题淡底 + 统一描边）。两套并存在同一应用里，
+ * 切到网络就变样。现在映射到全局组件的三档语义，只保留等宽排布的 [modifier]
+ * （调用处传 `weight(1f)`），尺寸、底色、描边、字号全部回归全局口径。
  */
 @Composable
 private fun DialogOutlineAction(
@@ -482,39 +519,14 @@ private fun DialogOutlineAction(
     enabled: Boolean = true,
     tone: DialogActionTone = DialogActionTone.NEUTRAL
 ) {
-    val accent = when (tone) {
-        DialogActionTone.ACCENT -> MaterialTheme.colorScheme.primary
-        DialogActionTone.DANGER -> MaterialTheme.colorScheme.error
-        DialogActionTone.NEUTRAL -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val fill = when (tone) {
-        DialogActionTone.ACCENT -> accent.copy(alpha = if (enabled) 0.10f else 0.04f)
-        else -> Color.Transparent
-    }
-    val borderAlpha = when (tone) {
-        DialogActionTone.ACCENT -> 0.38f
-        DialogActionTone.DANGER -> 0.28f
-        DialogActionTone.NEUTRAL -> 0.20f
-    }
-    OutlinedButton(
+    DialogTextButton(
+        text = text,
         onClick = onClick,
+        modifier = modifier,
         enabled = enabled,
-        modifier = modifier.height(40.dp),
-        shape = RoundedCornerShape(12.dp),
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            accent.copy(alpha = if (enabled) borderAlpha else borderAlpha * 0.45f)
-        ),
-        contentPadding = PaddingValues(horizontal = 4.dp),
-        colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = fill,
-            contentColor = accent,
-            disabledContainerColor = fill,
-            disabledContentColor = accent.copy(alpha = 0.38f)
-        )
-    ) {
-        Text(text, fontSize = 13.5.sp, maxLines = 1, softWrap = false)
-    }
+        destructive = tone == DialogActionTone.DANGER,
+        neutral = tone == DialogActionTone.NEUTRAL
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -546,7 +558,6 @@ private fun AddNetworkDialog(
     // 四个按钮排一行就吃光了）。ModalBottomSheet 长在主窗口里，imePadding 直接生效。
     // 于是按钮也跟着重排：取消 / 保存留在标题行随时可点，测试 / 删除挪进内容区，
     // 谁都不会被键盘或手势条吃掉。
-    val saveInteraction = remember { MutableInteractionSource() }
     // 测试结果固定在内容区下方，不随表单滚动：放进滚动区末尾时，只要键盘一弹
     // 或字段稍多，它就落到可视区外（曾经只剩一条缝），用户还得自己往上推。
     val resultText = if (testing) "正在测试…" else testResult.orEmpty()
@@ -557,8 +568,12 @@ private fun AddNetworkDialog(
         onDismiss = onDismiss,
         spacing = 8.dp,
         footer = footerContent,
+        // 与全应用表单弹窗同一颗主按钮（全局 [DialogPrimaryButton]）：此前这里自绘
+        // 裸 `Button`（48dp / 13.5sp / 4dp padding），与其它弹窗不一致。用户 2026-12-18
+        // 明确要求网络弹窗按钮风格统一，改走全局组件。
         confirmButton = {
-            Button(
+            DialogPrimaryButton(
+                text = "保存",
                 onClick = {
                     formError = null
                     val ok = onSave(initial?.id, name, protocol, host, port, path, username, password, secure)
@@ -568,14 +583,8 @@ private fun AddNetworkDialog(
                         formError = vm.state.message ?: "保存失败，请检查填写内容"
                         vm.consumeMessage()
                     }
-                },
-                interactionSource = saveInteraction,
-                modifier = Modifier.height(48.dp).pressScale(saveInteraction),
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 4.dp)
-            ) {
-                Text("保存", fontSize = 13.5.sp, maxLines = 1, softWrap = false)
-            }
+                }
+            )
         }
     ) {
                 if (formError != null) {

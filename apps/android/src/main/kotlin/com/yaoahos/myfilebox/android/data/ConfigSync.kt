@@ -7,21 +7,13 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import androidx.work.BackoffPolicy
-import androidx.work.Constraints
-import androidx.work.CoroutineWorker
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.WorkManager
-import androidx.work.WorkerParameters
 import com.yaoahos.myfilebox.core.NetworkConnection
 import java.util.concurrent.TimeUnit
 
 /** 本应用的偏好文件名：ViewModel、备份、同步、后台任务必须写同一份，改一处即可。 */
 const val PREFS_NAME = "myfilebox_prefs"
 
-/** 自动同步周期：0 = 关闭。WorkManager 的最小周期是 15 分钟，这里给的档位都远大于它。 */
+/** 自动同步周期：0 = 关闭。现在由「打开应用时判到期」驱动，不再受 WorkManager 最小周期限制。 */
 enum class SyncInterval(val hours: Int, val label: String) {
     OFF(0, "关闭"),
     HOURS_6(6, "每 6 小时"),
@@ -344,6 +336,18 @@ class ConfigSyncStore(private val prefs: SharedPreferences) {
     fun markResult(at: Long, result: String) {
         prefs.edit().putLong("sync_last_at", at).putString("sync_last_result", result).apply()
     }
+
+    /**
+     * 记录一次**失败**，但**不动 `sync_last_at`**。
+     *
+     * 这是「打开时补同步」能自洽的关键：到期判定只看 `lastSyncAt`。
+     * 若失败也把 lastSyncAt 写成当前时间，下一次打开就判定「还没到期」，
+     * 于是一次网络抖动会让那台设备的备份停摆整整一个周期——而用户完全不知道。
+     * 保持时间戳不动 = 下次打开继续补，直到成功为止。
+     */
+    fun markFailure(result: String) {
+        prefs.edit().putString("sync_last_result", result).apply()
+    }
 }
 
 /** 云端读写的唯一实现：本地备份、手动同步、后台定时同步都走这里，行为不会出现两套。 */
@@ -466,51 +470,12 @@ object ConfigCloudSync {
     }
 }
 
-/**
- * 后台定时同步只做「上传本机配置」这一件事。
- *
- * 刻意不在这里做下载覆盖：后台没有任何界面可以确认，一旦云端是旧配置，
- * 静默覆盖本机就是不可撤销的破坏。下载恢复一律由用户在「备份与同步」页触发。
- */
-class ConfigSyncWorker(
-    context: Context,
-    params: WorkerParameters
-) : CoroutineWorker(context, params) {
-
-    override suspend fun doWork(): Result {
-        val prefs = applicationContext.getSharedPreferences(PREFS_NAME, 0)
-        val store = ConfigSyncStore(prefs)
-        val settings = store.load()
-        if (settings.autoHours <= 0 || !settings.configured || !settings.hasCipher) {
-            return Result.success()
-        }
-        val cipher = store.cipher()
-        if (cipher.isEmpty()) return Result.success()
-        val version = runCatching {
-            applicationContext.packageManager
-                .getPackageInfo(applicationContext.packageName, 0).versionName.orEmpty()
-        }.getOrDefault("")
-        val result = ConfigCloudSync.push(prefs, settings, cipher, version)
-        return when (result) {
-            is ConfigCloudSync.Push.Ok -> {
-                store.markResult(result.at, "自动同步完成")
-                Result.success()
-            }
-            is ConfigCloudSync.Push.Fail -> {
-                // 只有「重试也没用」的才算真失败；其余一律交给 WorkManager 退避重试。
-                // 早期实现用中文子串猜「像不像网络问题」，猜漏了就把一次网络抖动当成
-                // 永久失败，得等下一个周期（可能 24 小时）才补上——用户以为一直在备份。
-                val permanent = isPermanentSyncFailure(result.message)
-                store.markResult(
-                    System.currentTimeMillis(),
-                    if (permanent) result.message else "${result.message}（将自动重试）"
-                )
-                BackupFailureNotifier.notify(applicationContext, prefs, result.message, permanent)
-                if (permanent) Result.success() else Result.retry()
-            }
-        }
-    }
-}
+// 注：原 `ConfigSyncWorker`（CoroutineWorker + PeriodicWorkRequest）已整体删除。
+//
+// 它是本应用**唯一**能让系统在应用未打开时复活进程的机制。
+// 用户 2026-12-17 的决定是「不允许任何后台自启动，同步一律等打开软件后再补」，
+// 因此后台入口直接取消，而不是留着不用——留着就会有人重新 enqueue 它。
+// 现在的补同步逻辑在 `ConfigSyncScheduler.catchUpIfDue`。
 
 
 /**
@@ -527,35 +492,84 @@ internal fun isPermanentSyncFailure(message: String): Boolean =
         message.contains("HTTP 401") || message.contains("HTTP 403") ||
         message.contains("HTTP 404") || message.contains("HTTP 405")
 
-/** 自动同步的调度入口：周期变了就更新，关掉就撤销，不留重复任务。 */
+/**
+ * 自动同步的调度入口：**只在应用打开时检查是否到期，到期就补一次**。
+ *
+ * ## 为什么不再用 WorkManager，一条也不留
+ *
+ * 用户 2026-12-17 明确：「云同步也不应该拉起进程自启动，同步时软件关闭那么就应该
+ * 等待软件打开后再进行同步，但如果相隔好几天，也只用补一条」。
+ *
+ * 原实现是 `PeriodicWorkRequest`，它是**本应用唯一**能让系统在应用未打开时
+ * 复活进程的机制（其余机制全部为 0：无开机广播、无 AlarmManager/JobScheduler、
+ * 服务全 `START_NOT_STICKY`、唯一静态接收器 `exported="false"`）。
+ * 用户的诉求是「**后台一律不跑，打开时补一次，多次漏掉也只补一条**」，
+ * 这正好是「打开时检查 lastSyncAt 是否过期」能表达的语义，不需要系统闹钟。
+ *
+ * ## 「补一条」怎么保证
+ *
+ * 判断依据是 `lastSyncAt + autoHours` 是否已过期：
+ *  · 关了 5 天再打开 → 只过期一次、只补一次上传（不是补 5 次）；
+ *  · 上次同步成功过，时间戳已更新 → 下次打开时不到期就不传；
+ *  · 上传失败时**不更新 lastSyncAt**（见 [markFailure]），所以下次打开会再补。
+ *
+ * 这样既满足「只补一条」，又不会把一次失败当成「已完成」而永久跳过。
+ */
 object ConfigSyncScheduler {
-    private const val WORK_NAME = "myfilebox-config-sync"
 
     /**
-     * [delayFirstRun] 为 true 时，第一轮排到一个周期之后。
+     * 打开应用时调用：到期就补一次自动上传。
      *
-     * 保存配置或改周期时必须是 true：WorkManager 新建周期任务会立刻跑第一轮，
-     * 而此时本机配置往往还是默认值（用户刚填完 WebDAV 地址，其它设置一片空白），
-     * 上传就把云端那份好的覆盖成空壳——只能靠 `.prev` 捞回来，等于白折腾一次。
-     * 启动时恢复调度用 false：任务本来就该按既有节奏继续跑。
+     * **必须在后台线程调用**：要解一次 Keystore、还可能发起网络请求。
+     *
+     * @param autoHours 已保存的周期；<= 0（用户选「关闭」）时直接返回。
+     * @return 是否真的发起了一次上传（供调用方决定要不要提示）
      */
-    fun apply(context: Context, autoHours: Int, delayFirstRun: Boolean = false) {
-        val workManager = runCatching { WorkManager.getInstance(context) }.getOrNull() ?: return
-        if (autoHours <= 0) {
-            workManager.cancelUniqueWork(WORK_NAME)
-            return
+    suspend fun catchUpIfDue(
+        context: Context,
+        settings: SyncSettings,
+        prefs: android.content.SharedPreferences,
+        store: ConfigSyncStore
+    ): Boolean {
+        if (settings.autoHours <= 0 || !settings.configured || !settings.hasCipher) return false
+        val cipher = store.cipher()
+        if (cipher.isEmpty()) return false
+        // 到期判定：从未同步过（lastSyncAt = 0）视为到期，配好就该补一次。
+        val dueAt = settings.lastSyncAt + settings.autoHours * 60L * 60L * 1000L
+        if (settings.lastSyncAt > 0L && System.currentTimeMillis() < dueAt) return false
+
+        val version = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+        }.getOrDefault("")
+        return when (val result = ConfigCloudSync.push(prefs, settings, cipher, version)) {
+            is ConfigCloudSync.Push.Ok -> {
+                store.markResult(result.at, "自动同步完成")
+                true
+            }
+            is ConfigCloudSync.Push.Fail -> {
+                // **失败不更新 lastSyncAt**（见 [ConfigSyncStore.markFailure]），
+                // 于是下次打开会再补一次——符合「失败就该重试」的直觉，
+                // 也不会因为「时间戳被写成当前时间」而把一次网络抖动当成已完成。
+                store.markFailure(result.message)
+                val permanent = isPermanentSyncFailure(result.message)
+                BackupFailureNotifier.notify(context, prefs, result.message, permanent)
+                // 不再有 WorkManager 退避重试：下一次「打开应用」就是重试点。
+                true
+            }
         }
-        val builder = PeriodicWorkRequestBuilder<ConfigSyncWorker>(autoHours.toLong(), TimeUnit.HOURS)
-            .setConstraints(
-                Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-            )
-            // 失败重试从 1 分钟起指数退避（默认策略是 30 秒起、上限 5 小时）。
-            // 网络恢复后能较快补上，真断网时也不会频繁唤醒。
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
-        if (delayFirstRun) builder.setInitialDelay(autoHours.toLong(), TimeUnit.HOURS)
-        val request = builder.build()
+    }
+
+    /**
+     * 撤销遗留的后台任务。
+     *
+     * 老版本用 `PeriodicWorkRequest`，升级后系统里可能还留着那条任务。
+     * 必须显式取消——否则「不再后台同步」这个承诺在升级用户的机器上不成立。
+     * 每次打开应用都调一次（幂等，任务不存在时是空操作）。
+     */
+    fun cancelLegacyWork(context: Context) {
         runCatching {
-            workManager.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
+            androidx.work.WorkManager.getInstance(context)
+                .cancelUniqueWork("myfilebox-config-sync")
         }
     }
 }

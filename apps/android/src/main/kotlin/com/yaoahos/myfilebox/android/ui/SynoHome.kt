@@ -50,7 +50,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Logout
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -84,7 +84,6 @@ import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.ui.window.Dialog
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
@@ -107,7 +106,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -170,16 +168,21 @@ internal fun SynoHome(state: MyFileBoxState, vm: AppViewModel, onVolume: () -> U
         onRefresh = vm::refreshSynoTab,
         modifier = Modifier.fillMaxSize()
     ) {
+        // **必须显式传 "syno"。** 不传时回退 currentSortTab()，而首页那一刻
+        // state.browser 可能是 null 或上一个端 —— 会被算成 "local"，
+        // 于是「群晖首页的共享文件夹排序跟着本地走」。
         val shareCards = vm.sortedFolders(state.shares.map {
             FolderCard(
                 name = it.title,
                 meta = "",
                 kind = FileKind.FOLDER,
                 path = it.key,
-                date = it.subtitle,
+                // 群晖共享文件夹的 subtitle 就是真实路径（/共享名），与标题重名，
+                // 首页不再重复显示路径（用户 2026-12-17）。
+                date = "",
                 count = 0
             )
-        }).filter {
+        }, tabKey = "syno").filter {
             itemMatchesFilter(it.name, true, state.homeNameFilter, state.homeExtensionFilter)
         }
         Column(Modifier.fillMaxSize().statusBarsPadding().pullRefreshArea()) {
@@ -285,7 +288,7 @@ internal fun SynoHome(state: MyFileBoxState, vm: AppViewModel, onVolume: () -> U
                     showAccount = false
                     vm.openEditSyno()
                 })
-                FolderSheetAction(Icons.Outlined.Logout, "退出登录", onClick = {
+                FolderSheetAction(Icons.AutoMirrored.Outlined.Logout, "退出登录", onClick = {
                     showAccount = false
                     vm.logout()
                 }, danger = true)
@@ -309,14 +312,12 @@ internal fun SynoHome(state: MyFileBoxState, vm: AppViewModel, onVolume: () -> U
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                DialogTextButton(text = "删除", destructive = true, onClick = {
                     confirmDeleteSyno = false
                     vm.deleteSynoConnection()
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                })
             },
-            dismissButton = {
-                TextButton(onClick = { confirmDeleteSyno = false }) { Text("取消") }
-            }
+            dismissButton = { DialogTextButton(text = "取消", onClick = { confirmDeleteSyno = false }) }
         )
     }
 }
@@ -477,7 +478,7 @@ internal fun ConnectHintBar(
         Text(
             // 设备状态由调用方先过滤（非空时不显示本条），这里只谈请求本身。
             if (state.loading) waitingText else failedText,
-            fontSize = 12.sp,
+            style = wrapAnywhereStyle(fontSize = 12.sp),
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,

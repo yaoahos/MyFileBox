@@ -88,7 +88,6 @@ import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.ui.window.Dialog
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
@@ -111,7 +110,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -449,8 +447,7 @@ fun HeaderOverflow(
 fun FilterDialog(
     initialName: String,
     initialExt: String,
-    note: String = "两个条件同时生效，只筛当前这一页；不区分大小写。只填后缀时只列文件、" +
-        "文件夹会一并隐藏，需要进目录先点「清除」。筛选只留在这个目录，进别的目录不会带过去。",
+    note: String = "名称与后缀同时生效，只筛当前页。",
     onDismiss: () -> Unit,
     onApply: (String, String) -> Unit,
     onClear: () -> Unit
@@ -531,11 +528,9 @@ fun FilterDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onApply(text, ext); onDismiss() }) { Text("筛选") }
+            DialogTextButton(text = "筛选", recommended = true, onClick = { onApply(text, ext); onDismiss() })
         },
-        dismissButton = {
-            TextButton(onClick = { onClear(); onDismiss() }) { Text("清除") }
-        }
+        dismissButton = { DialogTextButton(text = "清除", onClick = { onClear(); onDismiss() }) }
     )
 }
 
@@ -598,9 +593,10 @@ fun HeaderIcon(icon: ImageVector, label: String, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     IconButton(
         onClick = onClick,
+        // 按钮按压给淡片（用户 2026-12-17：点击按钮没有触感亮片）；纯缩放 40dp 按钮太弱。
         modifier = Modifier
             .size(40.dp)
-            .pressScale(interaction),
+            .pressFeedback(interaction, radius = 20.dp, pressedScale = 0.94f),
         interactionSource = interaction
     ) {
         Icon(icon, label, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(21.dp))
@@ -615,17 +611,6 @@ internal fun FilterEmptyHint(vm: AppViewModel) {
     ) {
         FolderGlyph(56)
         Text("没有匹配的项目", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
-        Text(
-            filterSummary(vm.state.activeNameFilter, vm.state.activeExtensionFilter) +
-                " · 筛后缀时文件夹也会隐藏",
-            fontSize = 12.sp, color = MutedText, modifier = Modifier.padding(top = 4.dp)
-        )
-        // 清除入口只留上方的筛选条：这里再放一个按钮，同一屏就有两个「清除」。
-        // 三个用到本组件的页面里，筛选条都是列表的第一个 item，与这块提示同屏可见。
-        Text(
-            "点上方筛选条的「清除」即可恢复",
-            fontSize = 12.sp, color = MutedText, modifier = Modifier.padding(top = 6.dp)
-        )
     }
 }
 
@@ -687,7 +672,7 @@ internal fun VolumeDialog(state: MyFileBoxState, vm: AppViewModel, onDismiss: ()
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } }
+        confirmButton = { DialogTextButton(text = "完成", onClick = onDismiss) }
     )
 }
 

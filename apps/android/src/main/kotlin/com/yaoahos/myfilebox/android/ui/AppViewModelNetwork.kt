@@ -35,6 +35,7 @@ import com.yaoahos.myfilebox.android.data.filterVisible
 import com.yaoahos.myfilebox.android.data.hostLooksPrivate
 import com.yaoahos.myfilebox.android.data.isQuickConnectRelay
 import com.yaoahos.myfilebox.android.data.needsChannelRepair
+import com.yaoahos.myfilebox.android.data.blocksRequest
 import com.yaoahos.myfilebox.android.data.LocalRepository
 import com.yaoahos.myfilebox.android.data.ExtractConflict
 import com.yaoahos.myfilebox.android.data.ArchivePasswordRequired
@@ -90,11 +91,32 @@ internal fun AppViewModel.registerNetworkCallback() {
         val callback = object : android.net.ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) {
                 android.util.Log.w("MFB-NET", "onAvailable $network")
-                networkChangedAt = System.currentTimeMillis()
                 // 注册时会为「当前默认网络」立刻回调一次，那不是切网：
                 // 冷启动的恢复由 restoreConnectionsOnLaunch 负责，这里直接跳过，
                 // 免得每次启动都多登录一次。
+                //
+                // **必须在写 networkChangedAt 之前返回**。原来先把时间戳记上再跳过，
+                // 于是启动后 20 秒（`recentNetworkChange` 的窗口）内，任何一次进目录
+                // 都会被算成「刚切过网」，页面上闪一下「网络已切换，正在重建连接」——
+                // 用户的原话是「只切了几次列表宫格，点进群晖文件夹就显示重连，
+                // 一闪而过很快就进去了」。实际网络根本没变。
                 if (System.currentTimeMillis() - startedAt < 6_000L) return
+                // **同一网络重复回调不算切网。** 有的 ROM 会在默认网络没变的情况下
+                // 再发一次 onAvailable（能力更新 / 重新注册）；以前每次都当成切网，
+                // 于是同一个网络被重复清缓存、取消在途请求、再触发一轮自愈重登——
+                // 用户看到的就是「连接时不时重试」。先比对指纹：相同直接忽略；
+                // 首次还没有基准指纹时只记下来，不当成切网。
+                val signature = currentNetworkSignature()
+                if (signature.isNotBlank()) {
+                    if (signature == networkSignature) return
+                    if (networkSignature.isBlank()) {
+                        networkSignature = signature
+                        return
+                    }
+                    // 同步指纹：看门狗与后续点击不会再为同一次切换重复触发。
+                    networkSignature = signature
+                }
+                networkChangedAt = System.currentTimeMillis()
                 // 先给反馈、先踢死连接，再去等网络真正可用。
                 // 旧 socket 在这一刻就已经不可达，而 VALIDATED 最长要等 10 秒；
                 // 把提示放在它后面，用户会先对着转圈或空白干等十几秒才看到「网络已变化」。
@@ -340,6 +362,10 @@ internal fun AppViewModel.recentNetworkChange(windowMs: Long = 20_000L): Boolean
      * [autoReloadAfterSwitch] 静默重读，真恢复不了才挂「网络已变化」提示。
      */
 internal fun AppViewModel.notifyNetworkChanged() {
+        // 网络真的变了：清掉「本网络只给得出中继」的标记与已预热会话记录，
+        // 下一次请求 / 下一次进群晖首页时重新尝试升级与刷新。
+        relayUpgradeTriedOnSignature = ""
+        bootstrappedSid = ""
         // 先把这一笔记进 state：网络首页的「没网 / 飞行模式」说明是现查的，不推状态
         // 就永远不会重组，恢复联网后那句话会一直挂着。
         state = state.copy(netEpoch = state.netEpoch + 1)
@@ -514,35 +540,39 @@ internal fun AppViewModel.autoReloadAfterSwitch(reason: String) {
      */
 internal fun AppViewModel.willRepairChannel(): Boolean {
         val endpoint = state.session?.endpoint ?: return false
-        val need = needsChannelRepair(
-            endpoint = endpoint,
-            onLanTransport = onLanTransport(),
-            relay = isQuickConnectRelay(endpoint),
-            relayUpgradePending = relayUpgradePending,
-            relayUpgradeCoolingDown = relayUpgradeCoolingDown()
-        )
-        if (need) {
-            android.util.Log.w("MFB-NET", "channel repair needed: endpoint=$endpoint onLan=${onLanTransport()}")
-        }
-        return need
+        // 只有「端点已经不可达」才是需要让用户等待的修复（见 blocksRequest）。
+        // 中继 → 局域网的升级只是后台优化，不能把页面标成「正在重建通道」——
+        // 否则每次进文件夹都可能闪一下加载态。
+        return blocksRequest(endpoint, onLanTransport())
     }
 
 
     /**
      * 切网后先把通道修好，再发业务请求。
      *
-     * 两种判据：端点是内网地址而当前不在局域网；或刚切过网且走 QuickConnect 中继。
-     * 这两种情况下旧端点必然不可达，先重解析通道（命中中继缓存时 1~2 秒）远比
-     * 先吃满连接超时再回头重连快。
+     * ## 两种「需要修」的性质不同，处理方式也必须不同
+     *
+     *  · **端点已不可达**（内网地址而不在局域网）：不修就一定连不上，阻塞请求去修，
+     *    这是唯一该让用户等待的一类。
+     *  · **中继 → 局域网升级**：中继此刻可用，纯粹是让后续变快。**不能阻塞请求**——
+     *    每次「修」都是一次完整重新登录，把它放在请求前面，用户看到的就是
+     *    「什么都没干，进群晖目录就转圈要重试」（原话）。
+     *    这一类改成 [upgradeRelayInBackground]：请求照发，升级在后台悄悄做，
+     *    成功后下一次请求自然用上直连端点。
      */
 internal suspend fun AppViewModel.repairChannelIfNeeded(): Boolean {
         val endpoint = state.session?.endpoint ?: return true
         val relay = isQuickConnectRelay(endpoint)
         val coolingDown = relayUpgradeCoolingDown()
+        // 中继升级只是优化：先丢到后台，绝不挡这次请求。
+        if (relay && onLanTransport() && !coolingDown) {
+            upgradeRelayInBackground()
+            return true
+        }
         if (!needsChannelRepair(
                 endpoint = endpoint,
                 onLanTransport = onLanTransport(),
-                relay = relay,
+                relay = false,
                 relayUpgradePending = relayUpgradePending,
                 relayUpgradeCoolingDown = coolingDown
             )
@@ -581,9 +611,65 @@ internal suspend fun AppViewModel.repairChannelIfNeeded(): Boolean {
         return ok
     }
 
+    /**
+     * 在后台把「中继」升级成「局域网直连」，**不阻塞任何请求**。
+     *
+     * ## 为什么必须放后台
+     *
+     * 升级动作本身是一次完整重新登录（`renewSynoSession(force = true)`），
+     * 在中继冷启动下要几秒。把它排在读目录前面，用户每进一个文件夹都要先等这几秒——
+     * 这就是「什么都没干，进群晖文件就超时需要重试」的直接来源。
+     * 而中继端点此刻完全可用，没有理由让用户等一个纯优化。
+     *
+     * ## 为什么需要节流
+     *
+     * 进目录的动作很频繁（连点几个文件夹就是几次）。每次都起一次后台重登，
+     * 会与正在进行的目录请求抢同一个 SID，反而拖慢。
+     * 但「正在跑一次」与「刚失败进冷却」都能兜住，所以这里只需判断
+     * 有没有已存在在跑的任务，不必再加时间窗。
+     */
+internal fun AppViewModel.upgradeRelayInBackground() {
+        // 已在升级中就不再起第二个：并发重登会互相踢 SID。
+        if (relayUpgradeJob?.isActive == true) return
+        if (relayUpgradeCoolingDown()) return
+        val startedSignature = networkSignature.ifBlank { currentNetworkSignature() }
+        relayUpgradeJob = viewModelScope.launch {
+            runCatching {
+                // 与 self-heal 互斥：那边正在重连时直接返回，不要两路同时登录。
+                if (recoveryJob?.isActive == true) return@launch
+                val ok = renewSynoSession(force = true)
+                // 升级成功且真的拿到了直连地址：清掉待升级标记，后面的请求直接走直连。
+                if (ok && !isQuickConnectRelay(state.session?.endpoint.orEmpty())) {
+                    relayUpgradePending = false
+                    relayUpgradeTriedOnSignature = ""
+                    return@launch
+                }
+                // 登录成功却仍只拿到中继：说明本网络下 QuickConnect 就只给中继，
+                // 再试也不会变成直连；记下当前网络指纹，等切网后再试。
+                // 不能每 30 秒重登一次——重登会抢断正在用的 SID（DSM 107），
+                // 表现出来就是「连接时不时重试、进文件夹偶尔加载失败」。
+                if (ok && startedSignature.isNotBlank() &&
+                    currentNetworkSignature() == startedSignature
+                ) {
+                    // 只在网络没变时记指纹：升级途中切了网，新网络仍应获得一次升级机会。
+                    relayUpgradeTriedOnSignature = startedSignature
+                }
+                // 失败或拿回的仍是中继：进冷却，期间老实走中继，别反复白等。
+                relayUpgradeCooldownUntil = System.currentTimeMillis() + RELAY_UPGRADE_COOLDOWN_MS
+                android.util.Log.w(
+                    "MFB-NET",
+                    "relay→LAN upgrade failed in background (ok=$ok), " +
+                        "cooldown ${RELAY_UPGRADE_COOLDOWN_MS / 1000}s"
+                )
+            }
+        }
+    }
+
     /** 中继升级的重试冷却是否仍在生效。 */
 internal fun AppViewModel.relayUpgradeCoolingDown(): Boolean =
-        System.currentTimeMillis() < relayUpgradeCooldownUntil
+        System.currentTimeMillis() < relayUpgradeCooldownUntil ||
+            (relayUpgradeTriedOnSignature.isNotEmpty() &&
+                relayUpgradeTriedOnSignature == networkSignature)
 
 /**
  * 中继升级失败后的冷却时长。
@@ -592,6 +678,40 @@ internal fun AppViewModel.relayUpgradeCoolingDown(): Boolean =
  * 冷却只影响「升级尝试」这一个动作——期间请求照常走中继，不阻塞任何读写。
  */
 internal const val RELAY_UPGRADE_COOLDOWN_MS = 30_000L
+
+
+    /**
+     * 群晖列目录（带「会话被重登替换」兜底重试）。
+     *
+     * 后台自愈 / 中继升级会用同一个 DSM session 名重新登录，DSM 会打断旧会话
+     * （错误码 107）或让旧 SID 失效（119）。并发中的目录请求若正好用旧 SID，
+     * 就会偶发失败一次，用户只能重试。这里在失败后：
+     *  - 若 state 里已经是新 SID → 直接用新会话再发一次；
+     *  - 若仍是同一会话但错误码属于会话类 → 换一次 SID 再发一次。
+     * 重试仍失败才把异常抛给调用方按原逻辑提示。
+     */
+internal suspend fun AppViewModel.synoListSafe(
+        session: Session,
+        path: String,
+        quick: Boolean = false
+    ): List<FileEntry> {
+        try {
+            return dsm.list(session, path, quick)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            val latest = state.session
+            if (latest != null && latest.sid.isNotBlank() && latest.sid != session.sid) {
+                return dsm.list(latest, path, quick)
+            }
+            if (dsm.lastErrorCode in setOf(106, 107, 119, 150) && renewSynoSession()) {
+                val renewed = state.session
+                if (renewed != null && renewed.sid.isNotBlank()) {
+                    return dsm.list(renewed, path, quick)
+                }
+            }
+            throw e
+        }
+    }
 
 
     /** 重新读取群晖某个目录（切网后刷新用）。 */
@@ -627,7 +747,7 @@ internal fun AppViewModel.loadFolder(location: String, successMessage: String? =
                 return@launch
             }
             // 切网窗口内用短超时客户端：宁可 4 秒失败给出提示，也不干等 12 秒。
-            val result = runCatching { dsm.list(session, location, quick = recentNetworkChange()) }
+            val result = runCatching { synoListSafe(session, location, quick = recentNetworkChange()) }
             val failure = result.exceptionOrNull()
             // 取消不是读取失败：状态复位与提示由 notifyNetworkChanged 负责。
             if (failure is kotlinx.coroutines.CancellationException) return@launch
@@ -648,7 +768,7 @@ internal fun AppViewModel.loadFolder(location: String, successMessage: String? =
                 state = state.copy(
                     loading = false,
                     repairingChannel = false,
-                    browser = state.browser?.copy(items = sortFiles(items)),
+                    browser = state.browser?.copy(items = sortFiles(items, tabKey = "syno")),
                     connectHint = false,
                     // 只在「下拉刷新」这条路径上传入；点进目录时不提示，
                     // 否则每打开一个文件夹都弹一次「已刷新」，纯噪声。
@@ -728,7 +848,7 @@ internal fun AppViewModel.loadNetworkFolder(
             if (state.browser?.location == location) {
                 state = state.copy(
                     loading = false,
-                    browser = state.browser?.copy(items = sortFiles(items)),
+                    browser = state.browser?.copy(items = sortFiles(items, tabKey = "net")),
                     connectHint = false,
                     // 同群晖：只有下拉刷新才带文案，进目录时不弹提示。
                     message = successMessage ?: state.message

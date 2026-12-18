@@ -87,10 +87,15 @@ object PressFeedback {
     /**
      * 按压时的缩放比例。
      *
-     * MyPurePlayer 只走淡片、不缩放。这里保留一个极轻微的缩放（0.985），
-     * 与淡片叠加后更像实体按键；幅度必须小，否则列表行缩放会推挤相邻行。
+     * **1f = 不缩放。** 与 MyPurePlayer 完全一致：只走淡片。
+     *
+     * 曾经取 0.985 做「实体按键」的手感，代价是通栏列表行（`FileRow` /
+     * `FolderListRow` 铺满页面宽度）缩小后左右各让出约 2.5dp，露出页面底色的
+     * 竖直细条——用户看到的就是「点击列表时最左侧有个白条一闪而过」。
+     * 磁贴类留白在卡片内部（按圆角淡片铺满），缩放也不会露出底色；
+     * 通栏行则一定会露，所以统一改为不缩放，视觉差异由淡片承担。
      */
-    const val PRESSED_SCALE = 0.985f
+    const val PRESSED_SCALE = 1f
 }
 
 /**
@@ -196,8 +201,9 @@ fun Modifier.pressScale(
  * 现在两者叠加：淡片在整块区域上铺一层，幅度足够在任何尺寸上读出来，
  * 缩放只作为「按下去了」的立体感补充。
  *
- * [overrideColor] 用于「本身已有彩色底板」的区域（分类磁贴的色块、底栏的选中项）。
- * 这类区域上默认的 onSurface 淡片会把彩色底压脏，改用白色淡片才读得出「按下去」。
+ * [overrideColor] 用于「本身已有彩色底板、默认淡片读不出来」的区域（主色填充按钮）。
+ * 底栏切换原先传白色，与其余亮片不同色（用户 2026-12-18 要求一致），已改回默认
+ * [pressFill]：除彩色主按钮外，全应用统一用这一支口径。
  */
 @Composable
 fun Modifier.pressFeedback(
@@ -313,15 +319,21 @@ fun Modifier.pressFeedback(
         ),
         label = "press-scale"
     )
+    // 不缩放时**连 graphicsLayer 都不加**：它会给每个节点分配一个离屏图层，
+    // 列表一屏十几行就是十几个 RenderNode，纯属白花时间；而缩放恒为 1f 时
+    // 该图层没有任何可见作用。
+    val scaleLayer = if (pressedScale != 1f) {
+        Modifier.graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+    } else Modifier
     // 见下方 drawWithCache 里的说明：绘制回调只能读 State，不能捕获 Float。
     val levelState = rememberUpdatedState(level)
     val fillState = rememberUpdatedState(fill)
     this
         .then(measuring)
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
+        .then(scaleLayer)
         // **按圆角路径直接填色，不建图层、不 clip。**
         //
         // 早先用 drawBehind + drawRect：那是一块**矩形**，压在圆角卡片上时
@@ -399,6 +411,52 @@ const val PRESS_FILL_ALPHA_DARK = 0.12f
  * 把下一次真正的点按吞掉——「长按后第一次点按没反应、第二次才生效」。
  */
 const val LONG_PRESS_CLICK_GUARD_MS = 300L
+
+/**
+ * 带底色的按钮专用按压亮片：**画在按钮内容之上**。
+ *
+ * 为什么不能用 [pressFeedback]：它是 `onDrawBehind`，对没有底板的磁贴/列表行可见，
+ * 但 M3 `Button` / `TextButton` 的 Surface 底色画在更内层，会把外层的淡片盖掉。
+ * 这里改用 `onDrawWithContent`（先画内容、再叠亮片），底色与 ripple 都能被盖住。
+ *
+ * M3 自带的 ripple 本身只有 10% 状态层，在蓝色主按钮 / 浅底文字按钮上变化很淡
+ * （真机按住登录按钮实测通道差约 9/255，截图几乎看不出——用户 2026-12-17：
+ * 「点击按钮时没有触感亮片」）。叠加这一层 20% 亮片后按住有明确的整块提亮。
+ *
+ * @param insetVertical 按钮视觉高度比触控区小多少（M3 48dp 触控区里 40dp 按钮上下各
+ *   多 4dp）：亮片只盖按钮本体，不溢出到触控区外。
+ */
+@Composable
+fun Modifier.pressOverlay(
+    interactionSource: MutableInteractionSource,
+    radius: Dp = 12.dp,
+    enabled: Boolean = true,
+    insetVertical: Dp = 0.dp,
+    overrideColor: Color? = null
+): Modifier = composed {
+    val pressedNow by interactionSource.collectPressedWithTap()
+    val level = pressLevel(pressedNow, enabled)
+    val levelState = rememberUpdatedState(level)
+    val fill = overrideColor ?: pressFill()
+    val fillState = rememberUpdatedState(fill)
+    this.drawWithCache {
+        val insetPx = insetVertical.toPx()
+        val h = (size.height - insetPx * 2f).coerceAtLeast(0f)
+        val outline = RoundedCornerShape(radius).createOutline(Size(size.width, h), layoutDirection, this)
+        val path = Path().apply {
+            addOutline(outline)
+            translate(Offset(0f, insetPx))
+        }
+        onDrawWithContent {
+            drawContent()
+            val lv = levelState.value
+            if (lv > 0.001f) {
+                val c = fillState.value
+                drawPath(path, c.copy(alpha = c.alpha * lv))
+            }
+        }
+    }
+}
 
 /** 标准按压 + 点击：给自定义点击行用（含轻点兜底的缩放）。 */
 @Composable

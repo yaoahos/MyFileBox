@@ -13,6 +13,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
@@ -84,7 +85,6 @@ import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.Wifi
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -95,7 +95,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -175,7 +174,7 @@ fun SettingsScreen(
             }
         }
         item {
-            SettingsSection("启动") {
+            SettingsSection("默认启动页") {
                 DefaultTabRow(state.prefs.defaultTab, vm::setDefaultTab)
             }
         }
@@ -253,13 +252,6 @@ fun SettingsScreen(
                     order = order,
                     onMove = { from, to -> vm.moveCategory(order[from], to - from) }
                 )
-                Text(
-                    "长按拖动调整顺序，即时生效",
-                    fontSize = 12.sp,
-                    color = MutedText,
-                    lineHeight = 16.sp,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp)
-                )
             }
         }
         item {
@@ -278,13 +270,6 @@ fun SettingsScreen(
                     "下载并发数",
                     "${state.prefs.downloadConcurrency} 个文件同时下载",
                     onClick = { showConcurrency = true }
-                )
-                Text(
-                    "未设置位置时下载前会先询问；并发数范围为 1~6，数值越大越快，对 NAS 与弱网压力越大。",
-                    fontSize = 12.sp,
-                    color = MutedText,
-                    lineHeight = 16.sp,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 )
             }
         }
@@ -343,26 +328,12 @@ fun SettingsScreen(
                         }
                     }
                 }
-                Text(
-                    "在「打开方式」里点应用右边的 ☆ 可记住选择；这里点一下即可恢复成每次询问。",
-                    fontSize = 12.sp,
-                    color = MutedText,
-                    lineHeight = 16.sp,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
             }
         }
         item {
             SettingsSection("存储与缓存") {
                 LaunchedEffect(Unit) { vm.refreshCacheSize() }
-                // 清单 9：在线打开 / 预览产生的缓存既能定时清，也能一键手动清。
-                SettingRow(
-                    Icons.Outlined.CleaningServices,
-                    "自动清理缓存",
-                    if (state.prefs.cacheKeepDays <= 0) "永不自动清理"
-                    else "超过 ${state.prefs.cacheKeepDays} 天自动清理",
-                    onClick = { showCacheDays = true }
-                )
+                // 回收站自动清理放在自动清理缓存上方（用户 2026-12-17 指定顺序）。
                 // 回收站的保留周期从回收站页搬到这里：它是一条**配置**，
                 // 不该和「看哪些文件」这种浏览操作混在同一屏（用户明确要求移到
                 // 存储与缓存，参照缓存自动清理那一项）。
@@ -373,18 +344,19 @@ fun SettingsScreen(
                     else "超过 ${state.prefs.recycleDays} 天自动彻底删除",
                     onClick = { showRecycleDays = true }
                 )
+                // 清单 9：在线打开 / 预览产生的缓存既能定时清，也能一键手动清。
+                SettingRow(
+                    Icons.Outlined.CleaningServices,
+                    "自动清理缓存",
+                    if (state.prefs.cacheKeepDays <= 0) "永不自动清理"
+                    else "超过 ${state.prefs.cacheKeepDays} 天自动清理",
+                    onClick = { showCacheDays = true }
+                )
                 SettingRow(
                     Icons.Outlined.DeleteSweep,
                     "立即清理缓存",
                     "当前占用 ${com.yaoahos.myfilebox.android.data.LocalRepository.formatSize(state.cacheBytes)}",
                     onClick = { confirmCleanCache = true }
-                )
-                Text(
-                    "缓存只包含在线打开、图片预览和缩略图，删掉不会影响任何原始文件。",
-                    fontSize = 12.sp,
-                    color = MutedText,
-                    lineHeight = 16.sp,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 )
             }
         }
@@ -417,17 +389,15 @@ fun SettingsScreen(
     if (confirmCleanCache) {
         AlertDialog(
             onDismissRequest = { confirmCleanCache = false },
-            title = { Text("清理缓存") },
+            title = { Text("清理缓存", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
                     "确定清理所有缓存吗？当前占用 ${com.yaoahos.myfilebox.android.data.LocalRepository.formatSize(state.cacheBytes)}。" +
                         "缓存只包含在线打开、图片预览和缩略图，清理后下次使用会重新下载。"
                 )
             },
-            confirmButton = {
-                TextButton(onClick = { confirmCleanCache = false; vm.cleanCacheNow() }) { Text("清理") }
-            },
-            dismissButton = { TextButton(onClick = { confirmCleanCache = false }) { Text("取消") } }
+            confirmButton = { DialogTextButton(text = "清理", onClick = { confirmCleanCache = false; vm.cleanCacheNow() }) },
+            dismissButton = { DialogTextButton(text = "取消", onClick = { confirmCleanCache = false }) }
         )
     }
     if (showCacheDays) {
@@ -466,7 +436,7 @@ fun SettingsScreen(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showCacheDays = false }) { Text("取消") } }
+            confirmButton = { DialogTextButton(text = "取消", onClick = { showCacheDays = false }) }
         )
     }
     if (showRecycleDays) {
@@ -511,7 +481,7 @@ fun SettingsScreen(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showRecycleDays = false }) { Text("取消") } }
+            confirmButton = { DialogTextButton(text = "取消", onClick = { showRecycleDays = false }) }
         )
     }
     if (showConcurrency) {
@@ -559,7 +529,7 @@ fun SettingsScreen(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showConcurrency = false }) { Text("取消") } }
+            confirmButton = { DialogTextButton(text = "取消", onClick = { showConcurrency = false }) }
         )
     }
     if (chooseDownload) {
@@ -608,13 +578,6 @@ private fun ModuleSettings(state: MyFileBoxState, vm: AppViewModel) {
             }
         }
     }
-    Text(
-        "关闭后对应模块会从首页移除，不占用版面；随时可以在这里重新开启。",
-        fontSize = 12.sp,
-        color = MutedText,
-        lineHeight = 16.sp,
-        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-    )
 }
 
 @Composable
@@ -1155,47 +1118,20 @@ private fun CategoryGridTile(
 
 @Composable
 private fun DefaultTabRow(current: TabKey, onSelect: (TabKey) -> Unit) {
-    Column(Modifier.padding(12.dp)) {
-        Text("默认启动页", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-        Row(
-            Modifier.fillMaxWidth().padding(top = 7.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)).padding(3.dp)
-        ) {
-            listOf(TabKey.LOCAL to "本地", TabKey.SYNO to "群晖", TabKey.NET to "网络").forEach { (tab, label) ->
-                val active = current == tab
-                val segInteraction = remember { MutableInteractionSource() }
-                Box(
-                    Modifier
-                        .weight(1f)
-                        // **分段控件的按压反馈与设置页其余行同一套。**
-                        //
-                        // 早先这里用裸 `clickable`：M3 默认 ripple 是按矩形铺满的，
-                        // 落在这个 9dp 圆角的小格上就是一块直角亮斑，
-                        // 与同一页里按圆角自绘的行高亮明显不是一套（用户反馈「样式不一致」）。
-                        // 现在走 pressFeedback：主色 20% / 深色白 12%，按本格自己的圆角铺。
-                        // 选中态的白色底必须在淡片**之下**：它是「当前选中」的常驻标记，
-                        // 不应该压住按下去的反馈。
-                        .background(
-                            if (active) MaterialTheme.colorScheme.surface else Color.Transparent,
-                            RoundedCornerShape(9.dp)
-                        )
-                        // **这一格自己画**：只有它这么大，
-                        // 交给卡片就会变成整行宽的一条把旁边两个选项盖住。
-                        .pressFeedback(
-                            segInteraction,
-                            radius = 9.dp,
-                            useCardHighlight = false
-                        )
-                        .hapticClickable(
-                            interactionSource = segInteraction,
-                            onClick = { onSelect(tab) }
-                        )
-                        .padding(vertical = 7.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(label, fontSize = 12.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal, color = if (active) MaterialTheme.colorScheme.primary else MutedText)
-                }
-            }
-        }
+    // 用户 2026-12-18：「去除默认启动页的标题，把上方启动换成默认启动页」。
+    // 分区标题已由 SettingsSection("启动") 改为 SettingsSection("默认启动页")，
+    // 这里原先那行同名小标题去掉，避免同一分区里「默认启动页」出现两次。
+    SettingsSegmentedRow(
+        options = listOf(TabKey.LOCAL to "本地", TabKey.SYNO to "群晖", TabKey.NET to "网络"),
+        selected = current,
+        onSelect = onSelect
+    ) { value, label ->
+        Text(
+            label,
+            fontSize = 12.sp,
+            fontWeight = if (value == current) FontWeight.Bold else FontWeight.Normal,
+            color = if (value == current) MaterialTheme.colorScheme.primary else MutedText
+        )
     }
 }
 

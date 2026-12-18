@@ -42,11 +42,21 @@ internal fun isQuickConnectRelay(endpoint: String): Boolean {
  * 中继跨网络可达，不升级只是慢；但回到家 WiFi 时 NAS 往往就在同一网段，
  * 继续走中继会让整段下载慢一个量级。
  *
- * **判据二不再要求「本次联网只试一次」**（旧实现靠 `relayUpgradePending`）。
- * 那个一次性标记有致命弱点：切网瞬间新网络往往还没就绪，第一次解析失败后标记就被
- * 清掉，于是「数据网登录 → 回家切 WiFi → 下载」这条链路整段都留在中继，直到下次切网。
- * 现在改为「每次请求前都核对，失败只做冷却」（[relayUpgradeCoolingDown]），
- * 冷却结束后会继续尝试，直到真的拿到局域网地址。
+ * **判据二不要求「本次联网只试一次」**（旧实现靠 `relayUpgradePending`，
+ * 切网瞬间新网络往往还没就绪，第一次解析失败后机会就被用掉，于是
+ * 「数据网登录 → 回家切 WiFi → 下载」整段都留在中继，直到下次切网）。
+ * 现在改为「每次请求前都核对，失败只做冷却」（[relayUpgradeCoolingDown]）。
+ *
+ * ## 但「需要修」不等于「必须阻塞请求」
+ *
+ * 上面两条的性质完全不同：
+ *  · 判据一是**正确性**问题 —— 端点已经不可达，不修就一定失败，必须阻塞；
+ *  · 判据二是**性能**问题 —— 端点（中继）此刻完全可用，修不好也不该挡住读目录。
+ *
+ * 早先调用方对两者一视同仁：`repairChannelIfNeeded()` 一旦返回 true 就先
+ * `renewSynoSession(force = true)` 重新登录一遍再发请求。于是用户看到的是
+ * 「什么都没干，进群晖目录就转圈要重试」（每次进目录都先重登，大目录再叠加
+ * 短读超时直接失败）。现在由 [blocksRequest] 区分：只有判据一才阻塞。
  */
 internal fun needsChannelRepair(
     endpoint: String,
@@ -60,4 +70,20 @@ internal fun needsChannelRepair(
     // 在局域网里却还挂着中继节点：升级到直连。冷却期内先按中继用着，不阻塞请求。
     if (relay && onLanTransport && !relayUpgradeCoolingDown) return true
     return relay && onLanTransport && relayUpgradePending
+}
+
+/**
+ * 这次「需要修通道」里，是否属于**必须挡住请求**的那一类。
+ *
+ * 只有「端点已不可达」才阻塞（判据一）。中继 → 局域网的升级是纯优化：
+ * 当前端点（中继）可以用，应该**边发请求边在后台升级**，
+ * 而不是让用户对着转圈等一次重新登录。
+ */
+internal fun blocksRequest(
+    endpoint: String,
+    onLanTransport: Boolean,
+): Boolean {
+    if (endpoint.isBlank()) return false
+    // 内网地址 + 当前不在局域网 = 这个地址一定连不上，必须修完再发请求。
+    return hostLooksPrivate(endpoint) && !onLanTransport
 }

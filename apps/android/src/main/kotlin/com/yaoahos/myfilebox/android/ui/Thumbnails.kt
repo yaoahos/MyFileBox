@@ -5,6 +5,8 @@ import android.media.MediaMetadataRetriever
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -139,7 +141,23 @@ private fun decodeVideo(path: String, size: Dp): ImageBitmap? {
  * - [size] 同时作为显示尺寸、采样基准与缓存 key 的一部分；[modifier] 用于附加装饰。
  */
 @Composable
-fun FileThumb(file: FileEntry, size: Dp, modifier: Modifier = Modifier, dark: Boolean = false) {
+fun FileThumb(
+    file: FileEntry,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    dark: Boolean = false,
+    /**
+     * 这条被系统相册云备份放回来过：在缩略图**正中间**压一个可点的感叹号。
+     *
+     * 位置按用户 2026-12-15 要求：**替换视频原来的播放三角**。
+     * 放在正中而不是角上，是因为正中本来就是「视频」这个属性的标记位，
+     * 换上去语义连贯，也不与右上角的选中勾、行尾的收藏/更多抢位置。
+     */
+    restoredMark: Boolean = false,
+    onRestoredMarkClick: (() -> Unit)? = null,
+    /** 长按感叹号区时转发给谁。对齐 [restoredMark]：标记不能吞掉整格的长按。 */
+    onRestoredMarkLongClick: (() -> Unit)? = null
+) {
     val loader = LocalRemoteThumbLoader.current
     val decodable = remember(file.path, file.kind) {
         file.kind == FileKind.IMAGE || file.kind == FileKind.VIDEO
@@ -206,21 +224,26 @@ fun FileThumb(file: FileEntry, size: Dp, modifier: Modifier = Modifier, dark: Bo
                     Modifier.matchParentSize(),
                     contentAlignment = Alignment.Center
                 ) {
-                    // 彩色圆底 + 白色播放三角：角标本身也是彩色，不再是孤零零的白图标。
-                    // 圆底跟随主题色，视频缩略图在换配色后不会再留一颗品牌蓝角标。
-                    Box(
-                        Modifier
-                            .size((size.value * 0.42f).dp)
-                            .clip(RoundedCornerShape(percent = 50))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Filled.PlayArrow,
-                            "播放",
-                            tint = Color.White,
-                            modifier = Modifier.size((size.value * 0.28f).dp)
-                        )
+                    // 被系统相册恢复的这条：正中换成感叹号（**替换**播放三角，
+                    // 两者同占中心位，叠在一起谁都看不清）。
+                    // 徽标由外层统一绘制，见下方；这里只决定「不画播放三角」。
+                    if (!(restoredMark && onRestoredMarkClick != null)) {
+                        // 彩色圆底 + 白色播放三角：角标本身也是彩色，不再是孤零零的白图标。
+                        // 圆底跟随主题色，视频缩略图在换配色后不会再留一颗品牌蓝角标。
+                        Box(
+                            Modifier
+                                .size((size.value * 0.42f).dp)
+                                .clip(RoundedCornerShape(percent = 50))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Filled.PlayArrow,
+                                "播放",
+                                tint = Color.White,
+                                modifier = Modifier.size((size.value * 0.28f).dp)
+                            )
+                        }
                     }
                 }
             }
@@ -232,6 +255,42 @@ fun FileThumb(file: FileEntry, size: Dp, modifier: Modifier = Modifier, dark: Bo
                 // 清单 2：加载中 / 解码失败也用饱和彩色，深色模式不再退化成单色 primary。
                 tint = fileTint(file.kind).second,
                 modifier = Modifier.size((size.value * 0.45f).dp)
+            )
+        }
+    }
+
+    // **感叹号画在最外层，不受缩略图的 clip 裁切。**
+    //
+    // 之前把它画在缩略图内部：外层 `clip(shape)` 会把可点区裁成与缩略图一样大，
+    // 圆点贴边只剩半颗、白色「!」也被切掉（「显示都不全，看不出是个感叹号」）；
+    // 而且图片分支压根没画，所以「恢复的图片没有感叹号标记」。
+    //
+    // **点击区只覆盖圆点本身，不能盖住整个缩略图。**
+    // 上一版把整个缩略图铺成可点区，结果长按缩略图无法进入操作栏——
+    // 触摸被这层 `clickable` 全吞了（用户原话「长按文件感叹号区域时，
+    // 不会触发操作栏」）。
+    //
+    // 现在只让圆点外扩 12dp 可点（手指好命中，又远小于整格），
+    // 并且**这个可点区自身也响应长按**：长按转发给行的 `onLongClick`，
+    // 也就是操作栏。只缩小可点区是不够的——用户的长按手指正好落在圆点上，
+    // 那里仍然被吃掉（用户第二次反馈「感叹号范围内还是不能长按」）。
+    if (restoredMark && onRestoredMarkClick != null) {
+        // **与视频播放圆底完全同尺寸**（`size × 0.42`，见上方播放三角那段）。
+        // 用户 2026-12-15 明确：「感叹号整个圆形图标缩小一点，保持与视频标记按钮尺寸一样」。
+        // 早先这里是 0.46 且带 18dp 下限——在同一张缩略图上比播放圆底大一圈，
+        // 换成感叹号时视觉重量明显更重，看起来像「贴了个更大的角标」。
+        // 现在两者取同一个系数，尺寸严格一致；下限也去掉：有下限就会在小宫格里
+        // 反而比播放圆底大，破坏「一样大」这条要求。
+        val dot = (size.value * 0.42f).dp
+        Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+            RestoredMarkDot(
+                dotSize = dot,
+                onClick = onRestoredMarkClick,
+                // 可点范围比圆点大一圈（+12dp），手指容易命中。
+                touchSize = dot + 12.dp,
+                // 长按穿透到行的长按：标记只是「点一下看解释」，
+                // 不能因为压在上面就让整格失去操作栏。
+                onLongClick = onRestoredMarkLongClick
             )
         }
     }

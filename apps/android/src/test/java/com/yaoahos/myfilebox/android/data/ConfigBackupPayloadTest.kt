@@ -18,6 +18,9 @@ class ConfigBackupPayloadTest {
         "theme_mode" to "DARK",
         "theme_accent" to 0xFF1F6BFF,
         "theme_dynamic" to false,
+        "theme_accent_adjust" to true,
+        "theme_accent_saturation" to 1.2f,
+        "theme_accent_brightness" to 0.9f,
         "theme_icon_follows" to true,
         "tab_order" to "LOCAL,SYNO,NET",
         "show_local" to true,
@@ -66,6 +69,10 @@ class ConfigBackupPayloadTest {
         val theme = payloadOf(sample).getJSONObject("data").getJSONObject("theme")
         assertEquals("DARK", theme.getString("theme_mode"))
         assertEquals(0xFF1F6BFF, theme.getLong("theme_accent"))
+        // 亮度 / 饱和度微调随主题分区一起备份，恢复后滑块与开关不丢。
+        assertTrue("theme_accent_adjust 应导出", theme.getBoolean("theme_accent_adjust"))
+        assertTrue("theme_accent_saturation 应导出", theme.has("theme_accent_saturation"))
+        assertTrue("theme_accent_brightness 应导出", theme.has("theme_accent_brightness"))
         // 图标跟随主题色的功能已移除：老配置里的这个键不再导出，
         // 免得恢复时又把一个没有对应设置项的开关写回去。
         assertFalse("theme_icon_follows 不应再出现在载荷里", theme.has("theme_icon_follows"))

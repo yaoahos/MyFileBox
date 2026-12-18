@@ -48,13 +48,11 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Upload
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -386,7 +384,7 @@ fun TransferCenter(state: MyFileBoxState, vm: AppViewModel) {
         val chosen = visible.filter { it.id in selectedIds }
         AlertDialog(
             onDismissRequest = { confirmDeleteFiles = false },
-            title = { Text("删除记录与文件") },
+            title = { Text("删除记录与文件", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
                     "将删除 ${chosen.size} 条记录，并删除它们的产物：" +
@@ -395,26 +393,22 @@ fun TransferCenter(state: MyFileBoxState, vm: AppViewModel) {
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                DialogTextButton(text = "删除", destructive = true, onClick = {
                     confirmDeleteFiles = false
                     vm.deleteSelectedTransferFiles()
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                })
             },
-            dismissButton = { TextButton(onClick = { confirmDeleteFiles = false }) { Text("取消") } }
+            dismissButton = { DialogTextButton(text = "取消", onClick = { confirmDeleteFiles = false }) }
         )
     }
 
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("清空传输记录") },
+            title = { Text("清空传输记录", fontWeight = FontWeight.Bold) },
             text = { Text("确定清空所有传输记录吗？正在进行的传输不会被清除。") },
-            confirmButton = {
-                TextButton(onClick = { confirmClear = false; vm.clearTransferHistory() }) {
-                    Text("清空")
-                }
-            },
-            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } }
+            confirmButton = { DialogTextButton(text = "清空", onClick = { confirmClear = false; vm.clearTransferHistory() }) },
+            dismissButton = { DialogTextButton(text = "取消", onClick = { confirmClear = false }) }
         )
     }
     val menu = menuTask
@@ -568,7 +562,7 @@ private fun TransferDetailDialog(
                     value = transferSourcePathsOf(task).let { paths ->
                         if (paths.isEmpty()) task.from.ifBlank { "—" }
                         else listOfNotNull(sourceEndpoint.takeIf { it.isNotBlank() }, paths.joinToString("\n"))
-                            .joinToString(" · ")
+                            .joinToString(META_SEP)
                     },
                     clipboard = clipboard,
                     onCopied = { copied = true; onCopied() }
@@ -582,7 +576,7 @@ private fun TransferDetailDialog(
                     value = transferTargetPathsOf(task).let { paths ->
                         if (paths.isEmpty()) "—"
                         else listOfNotNull(endpoint.takeIf { it.isNotBlank() }, paths.joinToString("\n"))
-                            .joinToString(" · ")
+                            .joinToString(META_SEP)
                     },
                     clipboard = clipboard,
                     onCopied = { copied = true; onCopied() }
@@ -603,8 +597,8 @@ private fun TransferDetailDialog(
                     val pausedN = task.children.count { it.status == TransferChildStatus.PAUSED }
                     val foldLabel = buildString {
                         append("文件明细（").append(ok).append('/').append(task.children.size).append(" 完成")
-                        if (failed > 0) append(" · ").append(failed).append(" 失败")
-                        if (pausedN > 0) append(" · ").append(pausedN).append(" 暂停")
+                        if (failed > 0) append(META_SEP).append(failed).append(" 失败")
+                        if (pausedN > 0) append(META_SEP).append(pausedN).append(" 暂停")
                         append("）")
                     }
                     FoldHeader(
@@ -634,16 +628,19 @@ private fun TransferDetailDialog(
             }
         },
         confirmButton = {
+            // 三个动作都收进这一槽：M3 的 confirmButton 支持任意内容，
+            // 但每个按钮必须与 dismissButton 同高，否则一排按钮高低参差
+            // （用户 2026-12-17 说的「软件内应该统一样式」）。
             Row {
                 if ((task.status == TransferStatus.FAILED || task.status == TransferStatus.PAUSED) &&
                     task.children.isEmpty()
                 ) {
-                    TextButton(onClick = onRetryAll) { Text("重试全部") }
+                    DialogTextButton(text = "重试全部", onClick = onRetryAll)
                 }
                 if (task.status == TransferStatus.SUCCESS) {
-                    TextButton(onClick = onOpen) { Text("打开") }
+                    DialogTextButton(text = "打开", onClick = onOpen)
                 }
-                TextButton(onClick = onDismiss) { Text("关闭") }
+                DialogTextButton(text = "关闭", onClick = onDismiss)
             }
         }
     )
@@ -811,7 +808,7 @@ private fun TransferActionMenu(
     if (confirmDeleteFile) {
         AlertDialog(
             onDismissRequest = { confirmDeleteFile = false },
-            title = { Text("删除文件") },
+            title = { Text("删除文件", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
                     when (task.mode) {
@@ -824,17 +821,15 @@ private fun TransferActionMenu(
                     }
                 )
             },
-            confirmButton = {
-                TextButton(onClick = { confirmDeleteFile = false; onDeleteAll() }) { Text("删除", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { confirmDeleteFile = false }) { Text("取消") } }
+            confirmButton = { DialogTextButton(text = "删除", onClick = { confirmDeleteFile = false; onDeleteAll() }, destructive = true) },
+            dismissButton = { DialogTextButton(text = "取消", onClick = { confirmDeleteFile = false }) }
         )
         return
     }
     if (confirmDeleteRecord) {
         AlertDialog(
             onDismissRequest = { confirmDeleteRecord = false },
-            title = { Text("删除记录") },
+            title = { Text("删除记录", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
                     if (task.status == TransferStatus.PAUSED) {
@@ -848,10 +843,8 @@ private fun TransferActionMenu(
                     }
                 )
             },
-            confirmButton = {
-                TextButton(onClick = { confirmDeleteRecord = false; onDeleteRecord() }) { Text("删除", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { confirmDeleteRecord = false }) { Text("取消") } }
+            confirmButton = { DialogTextButton(text = "删除", onClick = { confirmDeleteRecord = false; onDeleteRecord() }, destructive = true) },
+            dismissButton = { DialogTextButton(text = "取消", onClick = { confirmDeleteRecord = false }) }
         )
         return
     }
@@ -860,7 +853,7 @@ private fun TransferActionMenu(
         val cancelling = task.status == TransferStatus.PAUSED
         AlertDialog(
             onDismissRequest = { confirmDeleteRunning = false },
-            title = { Text(if (cancelling) "取消传输" else "删除任务") },
+            title = { Text(if (cancelling) "取消传输" else "删除任务", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
                     if (cancelling) {
@@ -870,10 +863,8 @@ private fun TransferActionMenu(
                     }
                 )
             },
-            confirmButton = {
-                TextButton(onClick = { confirmDeleteRunning = false; onDeleteAll() }) { Text("删除", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { confirmDeleteRunning = false }) { Text("取消") } }
+            confirmButton = { DialogTextButton(text = "删除", onClick = { confirmDeleteRunning = false; onDeleteAll() }, destructive = true) },
+            dismissButton = { DialogTextButton(text = "取消", onClick = { confirmDeleteRunning = false }) }
         )
         return
     }
@@ -960,7 +951,7 @@ private fun TransferActionMenu(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
+        confirmButton = { DialogTextButton(text = "关闭", onClick = onDismiss) }
     )
 }
 
@@ -1060,10 +1051,10 @@ private fun TransferTaskCard(
                     append(TransferNotifications.formatBytes(task.totalBytes))
                 }
                 if (task.total > 1) {
-                    if (isNotEmpty()) append(" · ")
+                    if (isNotEmpty()) append(META_SEP)
                     append("${task.total} 项")
                 }
-                if (isNotEmpty()) append(" · ")
+                if (isNotEmpty()) append(META_SEP)
                 append(transferTime(task.finishedAt ?: task.startedAt))
             }
             // 图标（左）、标题 + 信息（中）、状态与详情（右）共用同一行居中。
@@ -1082,13 +1073,15 @@ private fun TransferTaskCard(
                     // 在同一位置表达；不选时什么都不画，避免多一个视觉元素。
                     if (selecting) {
                         Box(Modifier.matchParentSize(), contentAlignment = Alignment.BottomEnd) {
-                            Icon(
-                                if (selected) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
-                                if (selected) "已选择" else "未选择",
-                                tint = if (selected) MaterialTheme.colorScheme.primary
-                                else MutedText.copy(alpha = 0.45f),
-                                modifier = Modifier.size(15.dp)
-                            )
+                            if (selected) {
+                                SelectedCheck(modifier = Modifier.size(16.dp))
+                            } else {
+                                Icon(
+                                    Icons.Outlined.Circle, "未选择",
+                                    tint = MutedText.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
                         }
                     }
                 }

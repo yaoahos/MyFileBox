@@ -28,7 +28,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -189,8 +188,9 @@ private fun ShareLinkCard(link: ShareLink, onCopy: () -> Unit, onCancel: () -> U
         }
         // 链接放在浅底圆角框里，可读性更好。
         Text(
+            // URL 是最典型的长 ASCII 串：不插断点就只能整段溢出。
             link.url.ifBlank { "链接已不可用" },
-            fontSize = 11.sp,
+            style = wrapAnywhereStyle(fontSize = 11.sp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,

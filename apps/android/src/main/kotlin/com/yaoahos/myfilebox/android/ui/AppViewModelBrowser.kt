@@ -28,6 +28,7 @@ import com.yaoahos.myfilebox.android.data.BackupCrypto
 import com.yaoahos.myfilebox.android.data.BackupCryptoException
 import com.yaoahos.myfilebox.android.data.BackupError
 import com.yaoahos.myfilebox.android.data.CloudConfigFile
+import com.yaoahos.myfilebox.android.data.CloudRestoreWatch
 import com.yaoahos.myfilebox.android.data.ConfigBackup
 import com.yaoahos.myfilebox.android.data.ConfigCloudSync
 import com.yaoahos.myfilebox.android.data.ConfigSyncScheduler
@@ -174,15 +175,39 @@ internal fun AppViewModel.refreshLocal(pullToken: Int? = null) {
                 if (needFix) persist()
                 saveCounts(snapshot.counts)
                 lastScanAt = System.currentTimeMillis()
+                // 每次本地扫描后复核「云备份回填」待观察清单：几小时后（甚至重启后）
+                // 才被系统相册补回原路径的文件，在这一轮里补打标记。
+                // 已在 IO 上（外层就是 withContext(Dispatchers.IO) 的后续逻辑），
+                // 内部只做 File 元数据查询与图片头读取。
+                val restored: List<String> = runCatching {
+                    CloudRestoreWatch.checkPending(getApplication()).map { it.first }
+                }.getOrDefault(emptyList())
+                if (restored.isNotEmpty()) {
+                    // 优化过的小图/视频也会命中，给用户一句明确提示，
+                    // 否则只有列表里一个感叹号，用户仍以为「没识别出来」。
+                    state = state.copy(
+                        message = "检测到 ${restored.size} 个文件被系统相册恢复，已加感叹号标记"
+                    )
+                }
 
                 // 分类页的列表是从旧快照复制出来的，刷新后要按分类重算，
                 // 否则停在「图片」页时新下载的图片不会出现。
                 val browser = state.browser
                 val category = browser?.localCategory
-                if (browser != null && category != null) {
+                // 收藏页不是真实目录：它的 location 为空，若落到下面的本地目录分支会被
+                // 当成「读存储根」，`local.list(root)` 把根目录所有文件夹替换进收藏列表——
+                // 用户看到的就是「收藏一个文件夹后，过一会全盘扫描结束，所有文件夹都像
+                // 被收藏了」。必须与 reloadBrowserItems / refreshBrowser 同一口径，按收藏集重算。
+                if (browser != null && browser.favorites && browser.ctx == FileContext.LOCAL) {
+                    val fresh = sortFiles(favoriteFiles(FileContext.LOCAL), tabKey = "local")
+                    val current = state.browser
+                    if (current != null && current.favorites && current.ctx == FileContext.LOCAL) {
+                        state = state.copy(browser = current.copy(items = fresh))
+                    }
+                } else if (browser != null && category != null) {
                     val fresh = filesForLocalCategory(category, snapshot)
                     if (fresh != null) {
-                        val ordered = if (category == "最近") fresh else sortFiles(fresh)
+                        val ordered = if (category == "最近") fresh else sortFiles(fresh, tabKey = "local")
                         state = state.copy(browser = browser.copy(items = ordered))
                     }
                 } else if (browser != null && browser.ctx == FileContext.LOCAL) {
@@ -197,7 +222,7 @@ internal fun AppViewModel.refreshLocal(pullToken: Int? = null) {
                     if (current != null && current.ctx == FileContext.LOCAL &&
                         current.location == browser.location
                     ) {
-                        state = state.copy(browser = current.copy(items = sortFiles(fresh)))
+                        state = state.copy(browser = current.copy(items = sortFiles(fresh, tabKey = "local")))
                     }
                 }
             } finally {
@@ -243,7 +268,7 @@ internal fun AppViewModel.homeDerived(): HomeDerived {
                 folders = sortedFolders(s.localFolders).filter {
                     itemMatchesFilter(it.name, true, s.homeNameFilter, s.homeExtensionFilter)
                 },
-                rootItems = sortFiles(rootFiles).filter {
+                rootItems = sortFiles(rootFiles, tabKey = "local").filter {
                     itemMatchesFilter(it.name, it.kind == FileKind.FOLDER, s.homeNameFilter, s.homeExtensionFilter)
                 },
                 byKind = s.localFiles.groupBy { it.kind },
@@ -372,7 +397,7 @@ internal fun AppViewModel.filesForLocalCategory(category: String, snapshot: com.
 internal fun AppViewModel.openLocalCategory(title: String, items: List<FileEntry>, groupByDate: Boolean = false) {
         // 「最近」是时间流：一律按修改时间倒序，不受其它分类的排序偏好影响。
         // 之前按 sortFiles() 走，列表头会显示「名称 · 升序」，日期分组里的顺序也就乱了。
-        val sorted = if (title == "最近") items.sortedByDescending { it.modified } else sortFiles(items)
+        val sorted = if (title == "最近") items.sortedByDescending { it.modified } else sortFiles(items, tabKey = "local")
         state = state.copy(
             browser = BrowserState(
                 title, "$MODULE_LABEL_LOCAL / $title", FileContext.LOCAL, sorted,
@@ -447,14 +472,17 @@ internal fun AppViewModel.openLocalFolderPath(path: String, title: String) {
             items = emptyList(),
             location = path
         )
-        pushBrowser(next, if (fromVirtual && origin != null) stackForJumpFromVirtual(origin, next) else null)
+        // fromVirtual 为 true 时 origin 必然非空（见上面的定义），不必再判一次；
+        // 用 let 拿非空引用，既去掉恒真判断也不引入 !!。
+        pushBrowser(next, if (fromVirtual) origin?.let { stackForJumpFromVirtual(it, next) } else null)
         state = state.copy(loading = true)
         viewModelScope.launch {
             val items = withContext(Dispatchers.IO) { local.list(path, state.prefs.showHiddenFiles) }
             if (state.browser?.location == path) {
                 state = state.copy(
                     loading = false,
-                    browser = state.browser?.copy(items = sortFiles(items))
+                    // 本地目录显式传 "local"：不要靠 currentSortTab() 推断。
+                    browser = state.browser?.copy(items = sortFiles(items, tabKey = "local"))
                 )
             }
         }
@@ -537,8 +565,6 @@ internal fun AppViewModel.refreshSyno(skipRecovery: Boolean = false, retried: Bo
                     // 会话类错误码在 dsm 内部已各自处理，这里统一交给自愈流程。
                     requestSynoRecovery("刷新群晖失败：${failure.javaClass.simpleName}")
                 }
-                val reason = failure.message?.takeIf { it.isNotBlank() } ?: "网络无法连接"
-                android.util.Log.w("MFB-DSM", "refreshSyno reason: $reason")
                 // 读取失败统一说「连接超时」，不去解释是不是切网造成的；
                 // 页面上同时挂着可点的「重试」，用户不用理解原因也能继续。
                 val switched = recentNetworkChange()
@@ -598,7 +624,7 @@ internal fun AppViewModel.openShare(share: ShareFolder) {
                 return@launch
             }
             val path = share.path.ifBlank { "/${share.key}" }
-            val result = runCatching { dsm.list(session, path, quick = recentNetworkChange()) }
+            val result = runCatching { synoListSafe(session, path, quick = recentNetworkChange()) }
             val failure = result.exceptionOrNull()
             if (failure is kotlinx.coroutines.CancellationException) return@launch
             if (failure != null) {
@@ -619,7 +645,9 @@ internal fun AppViewModel.openShare(share: ShareFolder) {
                     title = share.title,
                     path = "$MODULE_LABEL_SYNO / ${share.title}",
                     ctx = FileContext.SYNO,
-                    items = sortFiles(items),
+                    // 此刻 state.browser 还是首页，currentSortTab() 会算成 local。
+                    // 显式指定 syno，根目录才用群晖自己的排序偏好（见 sortFiles 的 tabKey 注释）。
+                    items = sortFiles(items, tabKey = "syno"),
                     location = path
                 )
             )
@@ -665,7 +693,8 @@ internal fun AppViewModel.openConnection(connection: NetworkConnection) {
                     // 不带协议名：协议是连接属性，不是一层目录，放进面包屑只会占位。
                     path = "$MODULE_LABEL_NET / ${connection.name}",
                     ctx = FileContext.NET,
-                    items = sortFiles(items),
+                    // 同群晖根目录：此刻 state.browser 还是首页，显式指定 net 否则用 local 排序。
+                    items = sortFiles(items, tabKey = "net"),
                     netId = connection.id,
                     location = connection.path
                 )
@@ -854,7 +883,7 @@ internal fun AppViewModel.openFolder(entry: FileEntry) {
                     }
                     // 切网窗口内用短超时客户端：宁可 4 秒失败给提示，也不干等读超时。
                     val result = runCatching {
-                        dsm.list(session, entry.path, quick = recentNetworkChange())
+                        synoListSafe(session, entry.path, quick = recentNetworkChange())
                     }
                     val failure = result.exceptionOrNull()
                     // 切网时我们在途取消：取消不是「读取失败」，状态复位与提示交给 notifyNetworkChanged。
@@ -880,7 +909,9 @@ internal fun AppViewModel.openFolder(entry: FileEntry) {
                         state = state.copy(
                             loading = false,
                             repairingChannel = false,
-                            browser = state.browser?.copy(items = sortFiles(items)),
+                            // **群晖子目录必须显式传 "syno"**：读取回来的这一刻
+                            // browser.ctx 已变成 SYNO，但刷新/竞态下仍可能落回 local。
+                            browser = state.browser?.copy(items = sortFiles(items, tabKey = "syno")),
                             connectHint = false
                         )
                     }
@@ -922,7 +953,11 @@ internal fun AppViewModel.openFolder(entry: FileEntry) {
                     val items = result.getOrDefault(emptyList())
                     markConnectionOnline(connection.id)
                     if (state.browser?.location == entry.path) {
-                        state = state.copy(loading = false, browser = state.browser?.copy(items = sortFiles(items)), connectHint = false)
+                        state = state.copy(
+                            loading = false,
+                            browser = state.browser?.copy(items = sortFiles(items, tabKey = "net")),
+                            connectHint = false
+                        )
                     }
                 }
             }
@@ -990,13 +1025,11 @@ internal fun parentStackFor(pages: List<BrowserState>, target: BrowserState): Li
 /**
  * 从虚拟页（收藏 / 图片 / 视频 / 最近）跳进真实目录时的返回栈。
  *
- * 返回链与面包屑保持一致——屏幕上看到几层，返回就走几层：
- *   · 虚拟页只作入口，**不进返回栈**（面包屑上本来也没有它，返回却要穿过它，
- *     用户会觉得莫名其妙多一层）；
- *   · 中间按目标目录的真实路径补出上层页（items 留空，回到那一层时再加载）。
- *
- * 于是从收藏里点开 `/photo/2026/Temp` 后，面包屑是「群晖文件 › photo › 2026 › Temp」，
- * 返回依次是 2026 → photo → 首页，正好把面包屑倒着走一遍。
+ * 返回链 = 入口的虚拟页 + 目标目录的真实上层（最外层在前）：
+ *   · 虚拟页留在栈底，进入后一路返回最终能回到收藏 / 分类页（用户 2026-12-18：
+ *     「收藏文件夹进入后不能按路径返回」——此前虚拟页被丢弃，返回只能回到首页）；
+ *   · 中间按目标目录的真实路径补出上层页（items 留空，回到那一层时再加载），
+ *     面包屑的边界仍把虚拟页挡在外面，只显示真实层级。
  *
  * 收藏之前的目录历史同样不带进来：虚拟页是顶层入口，每进一次相当于换了一个起点，
  * 否则反复「目录 → 收藏 → 目录」会把上一轮的目录再摞一遍。
@@ -1005,7 +1038,7 @@ internal fun parentStackFor(pages: List<BrowserState>, target: BrowserState): Li
  */
 private fun AppViewModel.stackForJumpFromVirtual(origin: BrowserState, target: BrowserState): List<BrowserState>? {
     if (!origin.isVirtualPage()) return null
-    return pathAncestorPages(target.ctx, target.netId, target.location)
+    return listOf(origin) + pathAncestorPages(target.ctx, target.netId, target.location)
 }
 
 /** 这一端的根：本地是存储根，群晖从共享名算起，网络位置是连接里填的起始路径。 */
@@ -1498,10 +1531,26 @@ internal fun AppViewModel.cancelLocalTask() {
 internal fun AppViewModel.isLocalTaskCancellable(): Boolean = localTaskJob != null
 
 
-    /** 每个底栏独立排序：传入 tabKey 后只改该 Tab 的排序，不影响其它底栏。 */
+    /**
+     * 每个底栏独立排序：传入 tabKey 后**只改该 Tab 的排序，绝不碰其它 Tab**。
+     *
+     * ## 为什么不再写全局 sortKey / sortDir
+     *
+     * 旧实现同时把 `sortKey` / `sortDir` 一起写了，于是「在群晖改一次排序」
+     * 会把全局值也改掉；而群晖 / 网络某些路径排序时没显式传 tabKey，
+     * 就回退到全局值 —— 结果就是用户反复遇到的
+     * **「群晖排序老跟着本地走，自己设的不生效」**。
+     * 反过来，在本地改排序也会污染群晖：三端互相串。
+     *
+     * 现在 `tabSorts` 是三端唯一的排序来源，全局 `sortKey` / `sortDir`
+     * 只作为历史数据的兜底（老版本只有全局值时仍能读出一次），
+     * 任何时候都不再被写入。
+     */
 internal fun AppViewModel.setSort(key: String, dir: String, tabKey: String = "local") {
-        val nextSorts = state.prefs.tabSorts + ("${tabKey}_key" to key) + ("${tabKey}_dir" to dir)
-        val next = state.prefs.copy(tabSorts = nextSorts, sortKey = key, sortDir = dir)
+        // 全局值保持原样：它是三端首次安装时的兜底，不是「最后操作的那一端」。
+        val next = state.prefs.copy(tabSorts = tabSortsAfterPick(state.prefs.tabSorts, key, dir, tabKey))
+        // 重排当前页时必须用**这一端的**排序偏好，不能落到 currentSortTab() 推断：
+        // 首页 / 根目录那一刻 browser 可能还是上一个端。
         val browser = state.browser
         state = state.copy(
             prefs = next,
@@ -1511,10 +1560,51 @@ internal fun AppViewModel.setSort(key: String, dir: String, tabKey: String = "lo
     }
 
 
-    /** 当前 Tab 的排序 key / dir：优先取 tabSorts，没有则回退到全局 sortKey/sortDir。 */
-internal fun AppViewModel.sortKeyFor(tabKey: String): String = state.prefs.tabSorts["${tabKey}_key"] ?: state.prefs.sortKey
+    /**
+ * 把页面上下文映射成排序用的 tabKey。
+ *
+ * 三端排序必须用**这一页自己的**偏好。散在各处写 `when (ctx) { ... }` 时，
+ * 漏掉一处的后果就是那一处回退到 `currentSortTab()` → 常被算成 "local"，
+ * 于是又出现「群晖排序跟着本地走」。这里收敛成一个函数，调用点只传 ctx。
+ */
+internal fun sortTabKeyOf(ctx: FileContext?): String = when (ctx) {
+    FileContext.SYNO -> "syno"
+    FileContext.NET -> "net"
+    else -> "local"
+}
 
-internal fun AppViewModel.sortDirFor(tabKey: String): String = state.prefs.tabSorts["${tabKey}_dir"] ?: state.prefs.sortDir
+
+/**
+ * 记录某栏的排序选择，**只动 `tabSorts`，不碰全局 `sortKey`/`sortDir`**。
+ *
+ * 抽成纯函数是为了能被单测锁住：这条契约一旦破了（像早先那样顺手把全局值
+ * 也写一遍），就会立刻出现「在群晖改排序 → 本地跟着变；本地改 → 群晖跟着变」。
+ * 这个 bug 在本项目已经复发过多次，必须用测试钉住，而不是靠读代码保证。
+ */
+internal fun tabSortsAfterPick(
+    current: Map<String, String>,
+    key: String,
+    dir: String,
+    tabKey: String
+): Map<String, String> = current + ("${tabKey}_key" to key) + ("${tabKey}_dir" to dir)
+
+
+/** 当前 Tab 的排序 key / dir：优先取 tabSorts，没有则回退到全局 sortKey/sortDir。 */
+internal fun AppViewModel.sortKeyFor(tabKey: String): String = sortKeyForTab(state.prefs.tabSorts, state.prefs.sortKey, tabKey)
+
+internal fun AppViewModel.sortDirFor(tabKey: String): String = sortDirForTab(state.prefs.tabSorts, state.prefs.sortDir, tabKey)
+
+/**
+ * 按底栏取排序偏好：该栏设过就用它自己的，没设过才回退全局。
+ *
+ * 抽成纯函数是为了单测固定「各栏排序互相独立」这条契约——
+ * 群晖根目录用错 local 排序就是这条链上出的错（见 [AppViewModel.sortFiles] 的 tabKey 注释）。
+ */
+internal fun sortKeyForTab(tabSorts: Map<String, String>, globalKey: String, tabKey: String): String =
+    tabSorts["${tabKey}_key"] ?: globalKey
+
+internal fun sortDirForTab(tabSorts: Map<String, String>, globalDir: String, tabKey: String): String =
+    tabSorts["${tabKey}_dir"] ?: globalDir
 
 
 internal fun AppViewModel.viewMode(tab: TabKey): String = state.prefs.tabViews[tab.name.lowercase()] ?: "grid"
@@ -1604,7 +1694,20 @@ internal fun AppViewModel.setViewMode(tab: TabKey, mode: String) {
     }
 
 
-internal fun AppViewModel.favoriteKey(file: FileEntry): String = if (file.path.isNotBlank()) file.path else file.id
+internal fun favoriteKeyOf(file: FileEntry): String = if (file.path.isNotBlank()) file.path else file.id
+
+internal fun AppViewModel.favoriteKey(file: FileEntry): String = favoriteKeyOf(file)
+
+/**
+ * 收藏页最终可见条目：必须用「当前」收藏集合过滤解析结果。
+ *
+ * 解析过程要跑多次网络请求，期间用户可能已经取消收藏；把解析快照直接塞回页面
+ * 会把刚取消的条目写回来。抽成纯函数便于单测固定这条契约。
+ */
+internal fun visibleSynoFavorites(
+    resolved: List<FileEntry>,
+    allowedKeys: Set<String>
+): List<FileEntry> = resolved.filter { favoriteKeyOf(it) in allowedKeys }
 
 
 /**
@@ -1666,6 +1769,12 @@ internal fun mergeLocalFavorites(
 }
 
 
+/** 收藏变更时调用：让在途的 [resolveSynoFavorites] 结果作废，避免旧结果覆盖新列表。 */
+internal fun AppViewModel.bumpSynoFavoriteMutation() {
+    synoFavoriteMutationSeq++
+}
+
+
 internal fun AppViewModel.favoriteKeysOf(file: FileEntry): Set<String> = setOf(
     file.id,
     favoriteKey(file),
@@ -1714,6 +1823,7 @@ internal fun AppViewModel.isFavorite(file: FileEntry): Boolean {
 
 
 internal fun AppViewModel.toggleFavorite(file: FileEntry) {
+        bumpSynoFavoriteMutation()
         val key = favoriteKey(file)
         val nowFav = !isFavorite(file)
         val next = if (nowFav) state.prefs.favorites + key else state.prefs.favorites - favoriteKeysOf(file)
@@ -1738,6 +1848,7 @@ internal fun AppViewModel.isFavoriteFolder(folder: FolderCard): Boolean =
 
 
 internal fun AppViewModel.toggleFavoriteFolder(folder: FolderCard) {
+        bumpSynoFavoriteMutation()
         val key = favoriteFolderKey(folder)
         val nowFav = key !in state.prefs.favorites
         val next = if (nowFav) state.prefs.favorites + key else state.prefs.favorites - key
@@ -1851,13 +1962,20 @@ internal fun AppViewModel.refreshSynoFavorites() {
      */
 internal suspend fun AppViewModel.resolveSynoFavorites() {
         val session = state.session ?: return
+        // 解析中途用户点了取消收藏时，这一轮结果必须整体作废。
+        // 旧实现把 resolved 原样塞回 browser.items，过期的网络结果会把刚删掉的
+        // 条目又写回列表——正是「提示已取消但列表还在，刷新也还在」
+        // 的其中一条成因（用户 2026-12-18）。
+        val seq = synoFavoriteMutationSeq
         val root = state.localRoot.trimEnd('/')
         val keys = state.prefs.favorites.filter {
-            !it.startsWith("folder:") && !it.startsWith("net:") && !it.startsWith(root)
+            !it.startsWith("folder:") && !it.startsWith("net:") &&
+                (root.isBlank() || !it.startsWith(root))
         }
         // 先拿服务器上的真实收藏：本机记录之外的收藏也能列出来，
         // 同时让「已收藏」的判断与服务端一致（不再出现点收藏回 800 的情况）。
         val serverPaths = withContext(Dispatchers.IO) { dsm.listFavoritePaths(session) }
+        if (seq != synoFavoriteMutationSeq) return
         // 本机收藏与服务器收藏会有重叠（本应用加的文件夹两边都记着），
         // 列表直接相加会让同一文件夹出现两次、还多一次 dsm.list 请求。
         val all = (keys.toSet() + (serverPaths ?: state.synoFavoritePaths)).toList()
@@ -1872,12 +1990,14 @@ internal suspend fun AppViewModel.resolveSynoFavorites() {
             // distinctBy 兜底：收藏列表页用 LazyColumn(key = id)，同一条目出现两次会
             // 抛「Key was already used」直接闪退。本机与服务器收藏重叠时尤其容易触发。
         }
+        if (seq != synoFavoriteMutationSeq) return
         // 本机记着、服务器上没有的文件夹收藏，补传上去。
         //
         // 官方收藏只收文件夹（文件只能留在本机），所以这里只补文件夹；
         // 不做这一步的话，早先版本加过的收藏永远只存在这台设备上，
         // 另一台平板登录同一个账号自然看不到。补传是幂等的：服务器已经有了会回 800，
         // setFavorite 内部按「已收藏」处理，不会报错。
+        if (seq != synoFavoriteMutationSeq) return
         val server = serverPaths ?: state.synoFavoritePaths
         val missing = resolved
             .filter { it.isFolder && it.path.isNotBlank() }
@@ -1888,13 +2008,20 @@ internal suspend fun AppViewModel.resolveSynoFavorites() {
             val ok = withContext(Dispatchers.IO) { dsm.setFavorite(session, missing, true) }
             if (ok) missing else emptyList()
         } else emptyList()
+        if (seq != synoFavoriteMutationSeq) return
 
+        val paths = server + pushed
+        // 不能把 resolved 原样写进页面：serverPaths 是「请求发出那一刻」的快照，
+        // 期间服务端收藏可能已被别的设备删掉。按最终集合再过一遍，
+        // 保证「取消收藏」与「列表内容」是同一次状态提交的结果。
+        val allowed = state.prefs.favorites + paths
+        val visible = visibleSynoFavorites(resolved, allowed)
         state = state.copy(
             synoFavorites = resolved,
-            synoFavoritePaths = server + pushed,
+            synoFavoritePaths = paths,
             // 收藏页是打开时的快照：解析完成后同步刷新，否则新收藏看不到。
             browser = if (state.browser?.favorites == true) {
-                state.browser?.copy(items = resolved)
+                state.browser?.copy(items = visible)
             } else state.browser
         )
     }
@@ -1962,10 +2089,33 @@ internal fun AppViewModel.currentSortTab(): String = when (state.browser?.ctx) {
  */
 internal fun AppViewModel.sortFiles(
     items: List<FileEntry>,
-    key: String = sortKeyFor(currentSortTab()),
-    dir: String = sortDirFor(currentSortTab()),
-    foldersFirst: Boolean = true
-): List<FileEntry> = sortEntryList(items, key, dir, foldersFirst)
+    key: String? = null,
+    dir: String? = null,
+    foldersFirst: Boolean = true,
+    /**
+     * 用哪个底栏的排序偏好。null = 用当前浏览器页的 ctx（[currentSortTab]）。
+     *
+     * **进入群晖 / 网络根目录时必须显式传值**：那一刻 `state.browser` 还是首页
+     * （null 或上一个 Tab 的页），`currentSortTab()` 会算成 "local"，于是根目录
+     * 用本地排序；点进子目录后 browser.ctx 变成 SYNO 又改用 syno 排序——
+     * 用户看到的就是「群晖排序不生效、跟着本地走，点进去那一刻排序还会跳一下」。
+     *
+     * 也**不要**用 `sortKeyFor(ctx)` 各处零散拼 when 表达式：漏一处就是一处跟着本地走。
+     * 统一走 [sortTabKeyOf]。
+     */
+    tabKey: String? = null
+): List<FileEntry> {
+    // 只在「没显式给 key/dir」时才需要推断端：给了明确偏好就不可能串端。
+    // 抽成局部变量是为了让推断逻辑只有一处，避免两处各算一次而出现不一致
+    // （`tabKey ?: currentSortTab()` 写两遍就有这个隐患）。
+    val resolvedTab = if (key != null && dir != null) null else (tabKey ?: currentSortTab())
+    return sortEntryList(
+        items,
+        key ?: sortKeyFor(resolvedTab ?: currentSortTab()),
+        dir ?: sortDirFor(resolvedTab ?: currentSortTab()),
+        foldersFirst
+    )
+}
 
 
 /**
