@@ -36,6 +36,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -379,13 +382,13 @@ fun Modifier.pressFeedback(
 val GLASS_PRESS_RADIUS: Dp = 14.dp
 
 /**
- * 按压淡片颜色。**口径完全取自 MyPurePlayer 的 `glassPressFill`**：
- * 亮色主题用主色 20%，深色主题用白色 12%。
+ * 按压淡片颜色。用户 2026-12-21：「触感反馈淡一些，选中时颜色深一些」——
+ * 把按压从原先的亮色主色 20% / 深色白 12% 适度降一档，
+ * 让持久的选中态（[selectedRowBackground]，primary 16%）在视觉权重上压过瞬时按压。
  *
- * 为什么不继续用 onSurface 10%：10% 压在同样是淡色的卡片上只差 2~3/255，
- * 手指按下去几乎看不出变化（MyPurePlayer 的真机反馈就是「点击时没有按压提示」）。
- * 20% 主色既能读出一块明确的色片，又不会把文字盖住；深色下必须换成白色，
- * 否则主色（多为深蓝）压在深底上等于没画。
+ * 为什么不降得更低：旧值 0.06 压在淡色卡片上只差 2~3/255，用户反馈「点击完全没有触感」。
+ * 这里保留 15% 主色 / 10% 白——仍远高于看不出的旧值，能读出明确的色片，
+ * 又不会盖住文字；深色下必须换白，否则主色压在深底上等于没画。
  */
 @Composable
 fun pressFill(): Color {
@@ -394,11 +397,11 @@ fun pressFill(): Color {
     else MaterialTheme.colorScheme.primary.copy(alpha = PRESS_FILL_ALPHA_LIGHT)
 }
 
-/** 亮色主题下按压淡片的强度。与 MyPurePlayer 的 `glassPressFill` 一致（主色 20%）。 */
-const val PRESS_FILL_ALPHA_LIGHT = 0.20f
+/** 亮色主题下按压淡片的强度（主色 15%）。低于选中态，仍远高于看不出的旧值 0.06。 */
+const val PRESS_FILL_ALPHA_LIGHT = 0.15f
 
-/** 深色主题下按压淡片的强度（白色 12%）。深底上主色压不出变化，必须换白。 */
-const val PRESS_FILL_ALPHA_DARK = 0.12f
+/** 深色主题下按压淡片的强度（白色 10%）。深底上主色压不出变化，必须换白。 */
+const val PRESS_FILL_ALPHA_DARK = 0.10f
 
 /**
  * 长按之后「吃掉那次 click」的时限（毫秒）。
@@ -525,6 +528,39 @@ fun Modifier.hapticClickable(
         enabled = enabled,
         onClick = { currentClick.value.invoke() }
     )
+}
+
+/**
+ * 标题栏 / 工具栏图标按钮的统一入口：**只有一层按压反馈**。
+ *
+ * M3 `IconButton` 自带 ripple（LocalIndication），调用方若再叠 [pressFeedback]，
+ * 一次点击会同时亮起「系统波纹 + 自绘淡片」两层反馈——用户 2026-12-21 反馈的
+ * 「右上角更多、排序等按钮有多个触感反馈」正是这个叠加。这里不用 M3 IconButton，
+ * 改用 [Box] + [hapticClickable]（默认 `indication = null`，从根上不画系统波纹）
+ * + [pressFeedback]，只保留全应用统一口径的一层淡片；原本裸用 IconButton（排序、
+ * 视图切换等）也由此获得一致的点按反馈。
+ *
+ * 尺寸默认 40dp：与现有标题栏口径一致（IconButton 的 48dp 最小触控区会把标题栏
+ * 撑高，进入选择态时整页跳动）。
+ */
+@Composable
+fun RipplelessIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier.size(40.dp),
+    enabled: Boolean = true,
+    radius: Dp = 20.dp,
+    pressedScale: Float = 0.94f,
+    content: @Composable () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        modifier = modifier
+            .hapticClickable(interactionSource = interaction, enabled = enabled, onClick = onClick)
+            .pressFeedback(interaction, radius = radius, enabled = enabled, pressedScale = pressedScale),
+        contentAlignment = Alignment.Center
+    ) {
+        content()
+    }
 }
 
 /**

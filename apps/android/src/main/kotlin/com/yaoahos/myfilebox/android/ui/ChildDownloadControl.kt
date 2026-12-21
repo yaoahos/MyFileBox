@@ -93,6 +93,19 @@ internal class ChildDownloadControl {
         return true
     }
 
+    /**
+     * 单项恢复时把「仍应保持暂停」的其它子项登记进暂停区。
+     *
+     * 单项恢复只把目标明细入队，但原任务其余明细仍是用户暂停的。把它们登记到
+     * paused，controller 才能通过 pausedCount() 如实反映「还有暂停项」，任务
+     * 完成回调据此维持 PAUSED 态——否则任务被误判成 SUCCESS，用户再也恢复不了
+     * 其余明细（用户 2026-12-21）。这些 key 不在 pending 里，worker 不会取它们。
+     */
+    @Synchronized
+    fun pauseAll(keys: Collection<String>) {
+        keys.forEach { paused += it }
+    }
+
     /** 下载成功 / 失败：从在途集合移除，不再参与调度。 */
     @Synchronized
     fun finish(key: String) {

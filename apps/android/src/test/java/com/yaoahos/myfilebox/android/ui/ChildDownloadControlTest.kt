@@ -82,4 +82,39 @@ class ChildDownloadControlTest {
         assertFalse(c.isPaused("a"))
         assertTrue(c.allFinished())
     }
+
+    @Test
+    fun `单项恢复把其余暂停项登记进暂停区后只入队目标项`() {
+        // 场景：文件夹整体暂停后用户只恢复明细 b。控制器要把 a、c 登记为暂停，
+        // 只把 b 入队——这样 pauseTransferChild 能找到控制器（暂停有效），
+        // pausedCount()>0 让任务维持 PAUSED（不会被误判成已完成），
+        // 且 worker 只下 b，不会连带把 a、c 也恢复（用户 2026-12-21）。
+        val c = ChildDownloadControl()
+        c.pauseAll(listOf("a", "c"))
+        c.enqueueAll(listOf("b"))
+        assertEquals("b", c.nextKey())
+        assertEquals(null, c.nextKey())
+        assertTrue(c.isPaused("a"))
+        assertTrue(c.isPaused("c"))
+        assertEquals(2, c.pausedCount())
+        assertFalse(c.allFinished())
+    }
+
+    @Test
+    fun `恢复单项后可再次暂停该明细`() {
+        // 单项恢复建立的控制器必须支持随后再次暂停目标明细，否则用户点暂停无效。
+        val c = ChildDownloadControl()
+        c.pauseAll(listOf("a", "c"))
+        c.enqueueAll(listOf("b"))
+        assertEquals("b", c.nextKey())
+        c.pause("b")                 // 下载中再次点暂停
+        assertTrue(c.isPaused("b"))
+        c.abortPaused("b")
+        assertEquals(3, c.pausedCount())
+        // 再恢复 b 时回到队首，a、c 仍暂停
+        assertTrue(c.resume("b"))
+        assertEquals("b", c.nextKey())
+        assertTrue(c.isPaused("a"))
+        assertTrue(c.isPaused("c"))
+    }
 }

@@ -111,6 +111,27 @@ internal fun selectedControlOutlineColor(): Color {
 }
 
 /**
+ * 多选选中态底色。用户 2026-12-21：「选中时的颜色很淡，反过来是不是好一些——
+ * 触感反馈淡一些，选中时颜色深一些」。
+ *
+ * 用实心 primary 的一档透明度而非 primaryContainer：后者本就是浅色容器，
+ * 再乘 0.45 压在浅色底上几乎看不出；primary 24% 明显更深，且浓于按压亮片
+ * （亮色 15% / 深色 10%，见 [pressFill]），让「持久的选中」始终压过「瞬时的按压」。
+ * 24% 仍留足对比度：onSurface 文字叠在其上清晰可读。
+ */
+@Composable
+internal fun selectedRowBackground(): Color {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    return MaterialTheme.colorScheme.primary.copy(alpha = if (dark) SELECTED_ROW_ALPHA_DARK else SELECTED_ROW_ALPHA_LIGHT)
+}
+
+/** 亮色主题选中态底色的主色透明度。必须高于按压亮片 PRESS_FILL_ALPHA_LIGHT。 */
+const val SELECTED_ROW_ALPHA_LIGHT = 0.24f
+
+/** 深色主题选中态底色的主色透明度。必须高于按压亮片 PRESS_FILL_ALPHA_DARK。 */
+const val SELECTED_ROW_ALPHA_DARK = 0.30f
+
+/**
  * 分段控件 / 选项组的外槽底色（默认启动页、主题模式、压缩格式等共用）。
  *
  * 用比 [cardOutlineColor] 更淡的主题描边色作槽底：选中格再叠一层 primaryContainer，

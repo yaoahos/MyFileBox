@@ -789,10 +789,10 @@ private fun ProtocolChip(
         onClick = onClick,
         modifier = modifier.height(32.dp),
         shape = RoundedCornerShape(10.dp),
-        color = if (selected) primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        color = if (selected) selectedRowBackground() else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
         border = androidx.compose.foundation.BorderStroke(
             width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+            color = if (selected) selectedControlOutlineColor() else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
         )
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

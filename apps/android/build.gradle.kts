@@ -36,8 +36,8 @@ val debugBuild = (project.findProperty("debugBuild") as String?) == "true"
 val hasReleaseKeystore = releaseKeystore.exists() && keystoreProps.isNotEmpty() && !forceDebugSign && !debugBuild
 
 // 版本号只在这里写一份：defaultConfig 与产物命名共用，避免清单里的版本和 APK 文件名对不上。
-val appVersionCode = 12
-val appVersionName = "1.1.10"
+val appVersionCode = 13
+val appVersionName = "1.1.11"
 
 android {
     namespace = "com.yaoahos.myfilebox.android"

@@ -430,6 +430,13 @@ data class MyFileBoxState(
     // transfers 不放在这个 data class 里：传输进度每 200~350ms 更新一次，
     // 若写 state.copy() 会让所有以 state 为参数的页面整屏重组。见下方独立 State。
     val transferCenterOpen: Boolean = false,
+    /**
+     * 请求传输中心弹出某条记录的详情弹窗（任务 id）。
+     * 用于「点击记录发现目标文件已丢失」这类异步判定：判断在 VM 的协程里完成，
+     * 结果要回到 UI 弹统一的详情弹窗（而不是顶部一闪而过的提示或网络层 404）。
+     * UI 弹窗后必须调用 clearTransferDetailRequest 清除，避免重复弹出。
+     */
+    val transferDetailRequest: String? = null,
     /** 压缩/解压等本地任务的进度标签，显示在页面底部进度条上。空 = 无任务。 */
     val localTaskLabel: String = "",
     val localTaskRunning: Boolean = false,

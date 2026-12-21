@@ -102,6 +102,103 @@ private fun defaultDownloadPath(): String =
     android.os.Environment.getExternalStorageDirectory().absolutePath + "/Download"
 
 
+/**
+ * 整体暂停时把未完成的子项一并标记为 PAUSED（纯函数，便于回归测试）。
+ *
+ * 等待中(RUNNING)、排队中(QUEUED)的子项都落到 PAUSED，界面才能如实反映整体暂停。
+ * 已完成(SUCCESS/FAILED)的子项不动。单项恢复现在只重建那一个文件，不再依赖这里的标记过滤。
+ */
+internal fun childrenPausedOnGlobalPause(children: List<TransferChild>): List<TransferChild> =
+    children.map { c ->
+        if (c.status == TransferChildStatus.RUNNING || c.status == TransferChildStatus.QUEUED) {
+            c.copy(status = TransferChildStatus.PAUSED)
+        } else c
+    }
+
+/**
+ * 任务整体暂停后，子项状态的一次回写该如何落地（纯函数，便于回归测试）。
+ *
+ * 暂停会取消 worker，但 runOne 里在途的 reportChild 是异步 launch，可能晚于暂停执行，
+ * 把已经标成「已暂停」的明细又改回「传输中 / 等待中」（用户 2026-12-21）。因此任务一旦
+ * 处于 PAUSED，任何迟到的 RUNNING/QUEUED 回写都强制落成 PAUSED。恢复单项时任务先被置为
+ * RUNNING，回写不受影响，因此不会误伤正常恢复。
+ */
+internal fun childStatusAfterReport(
+    taskStatus: TransferStatus,
+    incoming: TransferChildStatus?,
+    current: TransferChildStatus
+): TransferChildStatus {
+    val target = incoming ?: current
+    return if (taskStatus == TransferStatus.PAUSED &&
+        (target == TransferChildStatus.RUNNING || target == TransferChildStatus.QUEUED)
+    ) TransferChildStatus.PAUSED else target
+}
+
+
+/**
+ * 恢复完成回调的最终任务状态（纯函数，便于回归测试）。
+ *
+ * 文件夹里只要还有子项停在 PAUSED 或 QUEUED（排队却没被处理，说明异常残留），整批就是
+ * 非完成态，不能因为「没有失败项」被 ok 判成 SUCCESS
+ * ——用户 2026-12-21：恢复一个后把其余全暂停，文件夹又变已完成、无法再恢复其它明细。
+ */
+internal fun resumeFinalStatus(
+    cancelled: Boolean,
+    currentStatus: TransferStatus?,
+    children: List<TransferChild>,
+    ok: Boolean
+): TransferStatus {
+    val hasUnfinishedChild = children.any {
+        it.status == TransferChildStatus.PAUSED || it.status == TransferChildStatus.QUEUED
+    }
+    return when {
+        cancelled || currentStatus == TransferStatus.PAUSED || hasUnfinishedChild -> TransferStatus.PAUSED
+        ok -> TransferStatus.SUCCESS
+        else -> TransferStatus.FAILED
+    }
+}
+
+
+/**
+ * 单项恢复时只重置目标子项，其余子项原样保留（纯函数，便于回归测试）。
+ * 这是「恢复一个明细只下一个」的状态口径：绝不整表重建、绝不批量改状态。
+ */
+internal fun childrenAfterSingleChildResume(
+    children: List<TransferChild>,
+    childKey: String
+): List<TransferChild> = children.map { c ->
+    if (c.key == childKey) c.copy(status = TransferChildStatus.QUEUED, completedBytes = 0L, error = null)
+    else c
+}
+
+/**
+ * 单项恢复时必须保留原任务的子项表。
+ *
+ * downloadToLocal 对「只剩一个文件」的普通任务会撤掉旧子项表；但单项恢复只是
+ * 暂时只下一个文件，原任务其余子项仍然是用户暂停的明细，清表会让它们从界面消失，
+ * 且后续 reportChild 写不进空表。这里把口径抽成纯函数并加测试锁定。
+ */
+internal fun shouldClearTransferChildren(
+    taskId: String,
+    knownPreExistingKeys: Set<String>,
+    singleChildKey: String?
+): Boolean = taskId.isNotBlank() && knownPreExistingKeys.isNotEmpty() && singleChildKey == null
+
+/**
+ * 单项恢复时任务级「已完成字节」的绝对基准（纯函数，便于回归测试）。
+ *
+ * 单项恢复只下一个子项，但任务级 completedBytes 必须包含其它子项已完成的字节，
+ * 否则进度会从 0 重算。这个基准 = 其它子项 completedBytes 之和，**一次性算定**，
+ * 进度回调每来一次就用 [baseline] + 本子项当前进度做绝对赋值。
+ *
+ * 禁止在上一轮的 completedBytes 上反复叠加：onBytes 传回的 done 是「从 0 累计到
+ * 文件大小」的累计值，每回调一次就加一次会把一个 700MB 文件放大成 TB 级
+ * （用户 2026-12-21：恢复后显示 4.7 TB / 7.3 GB）。
+ */
+internal fun singleChildCompletedBytes(baseline: Long, currentFileBytes: Long): Long =
+    (baseline.coerceAtLeast(0L) + currentFileBytes.coerceAtLeast(0L)).coerceAtLeast(0L)
+
+
 internal fun AppViewModel.openTransferCenter() {
         detectMissingFiles()
         state = state.copy(transferCenterOpen = true)
@@ -125,8 +222,15 @@ internal fun AppViewModel.pauseTransfer(id: String) {
         transferJobs.remove(id)?.cancel()
         childControls.remove(id)
         updateTransfer(id) { task ->
-            if (task.status == TransferStatus.RUNNING) {
-                task.copy(status = TransferStatus.PAUSED, error = "已暂停")
+            // 无论当前是 RUNNING 还是 PAUSED 都要重新标记子项。单项恢复完成后任务会先被
+            // 判成 PAUSED，但期间 worker 在途的 reportChild 可能把某些明细改回等待中/传输中；
+            // 用户在详情里再点一次暂停，必须能把它们重新压回 PAUSED（用户 2026-12-21）。
+            // 已完成(SUCCESS/FAILED)的子项不动。
+            if (task.status == TransferStatus.RUNNING || task.status == TransferStatus.PAUSED) {
+                task.copy(
+                    status = TransferStatus.PAUSED, error = "已暂停",
+                    children = childrenPausedOnGlobalPause(task.children)
+                )
             } else task
         }
         persistTransfers()
@@ -253,8 +357,122 @@ internal fun AppViewModel.rebuildTransferContext(task: TransferTask): Pair<Trans
     }
 
 
-    /** 恢复传输：从上次进度继续。目前支持从暂停/取消状态重新发起。 */
-internal fun AppViewModel.resumeTransfer(task: TransferTask) {
+    /**
+     * 只恢复文件夹里的一个子项：重建「单文件」下载，但保留原任务 id 与所有子项记录。
+     *
+     * 以前的做法是重新执行整条文件夹任务，再用 prePausedKeys 把其余暂停项挡在队列外。
+     * 那条链路依赖重建后的相对路径与旧记录逐字匹配，任何枚举顺序 / key 偏差都会让
+     * 其余暂停项被重新入队（用户 2026-12-21：恢复一个明细却全部变成下载 / 等待）。
+     * 这里只取这一条子项的记录发起下载，既不重列目录，也不重写子项表，
+     * 其它子项的状态天然保持不变。
+     */
+private fun AppViewModel.resumeSingleChild(task: TransferTask, childKey: String) {
+        val live = transfers.firstOrNull { it.id == task.id } ?: return
+        if (live.mode != TransferMode.DOWNLOAD) return
+        val child = live.children.firstOrNull { it.key == childKey } ?: return
+        val ctx = runCatching { FileContext.valueOf(live.sourceCtx) }.getOrNull()
+        if (ctx == null || ctx == FileContext.LOCAL) {
+            state = state.copy(message = "无法恢复：这条记录的原始位置未保存")
+            return
+        }
+        val dir = downloadDirOf(live) ?: state.prefs.downloadFolder.ifBlank { defaultDownloadPath() }
+        val destination = Destination(DestType.LOCAL, "", "本地", "下载位置", dir)
+        val item = entryFromRecord(live, child.path, nameOverride = child.name, sizeOverride = child.sizeBytes)
+        // 任务级完成字节的基准 = 其它子项已完成字节之和，一次性算定。
+        // 单项恢复只下这一个文件，done 是它从 0 累计到文件大小的进度；每回调一次都用
+        // 「基准 + done」绝对赋值，绝不能在上一轮 completedBytes 上叠加，否则 TB 级膨胀。
+        val baseline = live.children
+            .filter { it.key != childKey }
+            .sumOf { it.completedBytes.coerceAtLeast(0L) }
+        val wasDone = child.status == TransferChildStatus.SUCCESS
+
+        // 任务状态刚变 PAUSED 时旧 job 可能还在收尾，先取消并等它真正退出，
+        // 避免旧完成回调把新状态覆盖回 PAUSED，也避免两个协程写同一个文件。
+        val oldJob = transferJobs[live.id]
+        oldJob?.cancel()
+        childControls.remove(live.id)
+        TransferCancellation.clear(live.id)
+        lastTransferError = null
+        updateTransfer(live.id) { t ->
+            t.copy(
+                status = TransferStatus.RUNNING, error = null, finishedAt = null,
+                children = childrenAfterSingleChildResume(t.children, childKey)
+            )
+        }
+
+        val job = viewModelScope.launch {
+            oldJob?.join()
+            val ok = withTimeoutOrNull(6 * 60 * 60 * 1000L) {
+                withContext(Dispatchers.IO) {
+                    val bytes: (Long) -> Unit = { done ->
+                        viewModelScope.launch {
+                            updateTransfer(live.id) { t ->
+                                val cap = t.totalBytes.takeIf { it > 0L } ?: Long.MAX_VALUE
+                                t.copy(completedBytes = singleChildCompletedBytes(baseline, done).coerceAtMost(cap))
+                            }
+                            pushTransferNotification(live.id)
+                        }
+                    }
+                    downloadToLocal(
+                        listOf(item), destination, ctx, live.sourceNet.takeIf { it.isNotBlank() },
+                        onBytes = bytes, taskId = live.id, resume = true,
+                        singleChildKey = childKey
+                    )
+                }
+            } ?: false
+            val current = transfers.firstOrNull { it.id == live.id }
+            // 与整体恢复同一口径：只要还有子项 PAUSED / QUEUED，任务就不是完成态。
+            // 单项恢复只下一个文件，其余暂停项应原样留在 PAUSED；若这里漏判，任务被
+            // 误标 SUCCESS 后 UI 不再给恢复按钮，用户就再也下不了其余明细（2026-12-21）。
+            val status = resumeFinalStatus(
+                cancelled = TransferCancellation.isCancelled(live.id),
+                currentStatus = current?.status,
+                children = current?.children.orEmpty(),
+                ok = ok
+            )
+            updateTransfer(live.id) { t ->
+                t.copy(
+                    status = status,
+                    completed = if (status == TransferStatus.SUCCESS && !wasDone) t.completed + 1 else t.completed,
+                    // 绝对赋值兜底：进度回调已把 completedBytes 报到 baseline + 本文件大小，
+                    // 这里若再 `t.completedBytes + item.sizeBytes` 会重复累加同一文件（TB 膨胀）。
+                    completedBytes = if (status == TransferStatus.SUCCESS) {
+                        val cap = t.totalBytes.takeIf { it > 0L } ?: Long.MAX_VALUE
+                        singleChildCompletedBytes(baseline, item.sizeBytes.coerceAtLeast(0L)).coerceAtMost(cap)
+                    } else t.completedBytes,
+                    finishedAt = if (status == TransferStatus.PAUSED) null else System.currentTimeMillis(),
+                    error = when {
+                        status == TransferStatus.PAUSED -> "已暂停"
+                        status == TransferStatus.SUCCESS -> null
+                        else -> lastTransferError ?: "恢复下载失败"
+                    }
+                )
+            }
+            persistTransfers()
+            if (status == TransferStatus.SUCCESS) {
+                refreshLocal(); reloadBrowserItems()
+            }
+        }
+        transferJobs[live.id] = job
+        // 只移除自己：旧 job 的完成回调若晚到，不能把新 job 从表里摘掉。
+        job.invokeOnCompletion { if (transferJobs[live.id] === job) transferJobs.remove(live.id) }
+    }
+
+
+    /**
+     * 恢复传输：从上次进度继续。目前支持从暂停/取消状态重新发起。
+     *
+     * [onlyChildKey] 非空时只恢复这一个子项：其余子项完全不参与本次重建。
+     */
+internal fun AppViewModel.resumeTransfer(task: TransferTask, onlyChildKey: String? = null) {
+        if (onlyChildKey != null) {
+            resumeSingleChild(task, onlyChildKey)
+            return
+        }
+        // 整体暂停后残留的旧控制器带着 paused 集合：恢复时 downloadToLocal 会 getOrPut
+        // 复用它，enqueueAll 因 key 仍在 paused 而跳过，于是任务显示在跑却一个都不下。
+        // 重启前先清掉，让它重建一个干净的调度器把全部子项重新入队。
+        childControls.remove(task.id)
         var restartFromZero = false
         val request: TransferRequest
         val destination: Destination
@@ -355,11 +573,17 @@ internal fun AppViewModel.resumeTransfer(task: TransferTask) {
                     }
                 }
             } ?: false
-            val status = when {
-                TransferCancellation.isCancelled(task.id) -> TransferStatus.PAUSED
-                ok -> TransferStatus.SUCCESS
-                else -> TransferStatus.FAILED
-            }
+            // 与首次下载保持一致：文件夹里只要还有子项停在「已暂停」，整批就是暂停态，
+            // 不能因为「没有失败项」被 ok 判成 SUCCESS（用户 2026-12-21：恢复一个后把其余全暂停，
+            // 文件夹又变已完成）。downloadToLocal 末尾已同步把任务置 PAUSED，这里再兜一层，
+            // 覆盖子项异步回写与完成回调之间的竞态。
+            val current = transfers.firstOrNull { it.id == task.id }
+            val status = resumeFinalStatus(
+                cancelled = TransferCancellation.isCancelled(task.id),
+                currentStatus = current?.status,
+                children = current?.children.orEmpty(),
+                ok = ok
+            )
             val resumeVerb = when (request.mode) {
                 TransferMode.UPLOAD -> "上传"
                 TransferMode.COPY -> "复制"
@@ -367,8 +591,15 @@ internal fun AppViewModel.resumeTransfer(task: TransferTask) {
                 else -> "下载"
             }
             updateTransfer(task.id) {
-                it.copy(status = status, finishedAt = System.currentTimeMillis(),
-                    error = if (status == TransferStatus.SUCCESS) null else lastTransferError ?: "恢复${resumeVerb}失败")
+                it.copy(
+                    status = status,
+                    finishedAt = if (status == TransferStatus.PAUSED) null else System.currentTimeMillis(),
+                    error = when {
+                        status == TransferStatus.PAUSED -> "已暂停"
+                        status == TransferStatus.SUCCESS -> null
+                        else -> lastTransferError ?: "恢复${resumeVerb}失败"
+                    }
+                )
             }
             persistTransfers()
             if (status == TransferStatus.SUCCESS) {
@@ -377,7 +608,7 @@ internal fun AppViewModel.resumeTransfer(task: TransferTask) {
             }
         }
         transferJobs[task.id] = job
-        job.invokeOnCompletion { transferJobs.remove(task.id) }
+        job.invokeOnCompletion { if (transferJobs[task.id] === job) transferJobs.remove(task.id) }
     }
 
 
@@ -732,13 +963,23 @@ internal fun AppViewModel.redownloadTransfer(task: TransferTask) {
      * 只改状态与错误说明，不动产物路径 / 子项，方便之后「重新下载」复用原目标。
      * 已是 MISSING 时不重复写，避免无谓的持久化。
      */
-internal fun AppViewModel.markTransferMissing(taskId: String) {
+internal fun AppViewModel.markTransferMissing(taskId: String, revealDetail: Boolean = false) {
         val task = transfers.firstOrNull { it.id == taskId } ?: return
-        if (task.status == TransferStatus.MISSING) return
+        if (task.status == TransferStatus.MISSING) {
+            if (revealDetail) state = state.copy(transferDetailRequest = taskId)
+            return
+        }
         updateTransfer(taskId) {
             it.copy(status = TransferStatus.MISSING, error = "文件已丢失或被删除")
         }
         persistTransfers()
+        // 点击记录时才发现丢失：让 UI 弹统一详情；自动扫描（detectMissingFiles）不弹。
+        if (revealDetail) state = state.copy(transferDetailRequest = taskId)
+    }
+
+    /** UI 弹完详情后清除请求，避免重组时重复弹出。 */
+    internal fun AppViewModel.clearTransferDetailRequest() {
+        if (state.transferDetailRequest != null) state = state.copy(transferDetailRequest = null)
     }
 
 
@@ -776,6 +1017,11 @@ internal fun AppViewModel.detectMissingFiles() {
  */
 internal fun AppViewModel.openTransferTask(task: TransferTask) {
         if (task.status != TransferStatus.SUCCESS) {
+            // 文件丢失统一弹详情弹窗（状态 + 重新下载入口都在那里），不再只给顶部提示。
+            if (task.status == TransferStatus.MISSING) {
+                state = state.copy(transferCenterOpen = true, transferDetailRequest = task.id)
+                return
+            }
             state = state.copy(
                 transferCenterOpen = true,
                 message = when (task.status) {
@@ -797,12 +1043,85 @@ internal fun AppViewModel.openTransferTask(task: TransferTask) {
         val netId = if (ctx == FileContext.NET) remoteConnectionIdFor(task) else null
         val path = if (ctx == FileContext.LOCAL) raw.trimEnd('/') else normalizeRemotePath(raw)
         val isFolder = transferIsFolderTask(task)
-        // 本地产物已被删掉：标记丢失并说明，不跳到一个空目录里再报「打不开」。
+        // 本地产物已被删掉：标记丢失就停在这里（传输中心保持打开）。
+        // UI 侧点击 MISSING 记录会弹传输详情，状态与「重新下载」入口都在那里；
+        // 不再跳空目录、也不再只给一闪而过的顶部提示（用户 2026-12-21 要求统一口径）。
         if (ctx == FileContext.LOCAL && !File(path).exists()) {
-            markTransferMissing(task.id)
-            state = state.copy(transferCenterOpen = false, message = "「${task.title}」已被移动或删除")
+            markTransferMissing(task.id, revealDetail = true)
             return
         }
+        // 远端产物（上传）：先探测目标是否还在，再决定打开还是标记丢失。
+        // 不探测就直接打开，远端文件被删时会一路走到网络层报 404，用户看到的是
+        // 「路径不存在」而不是「文件丢失」；而且丢失处理要和本地同口径——详情弹窗。
+        if (ctx != FileContext.LOCAL) {
+            viewModelScope.launch {
+                val alive = targetExistsRemote(task, ctx, netId, path)
+                if (!alive) {
+                    markTransferMissing(task.id, revealDetail = true)
+                    return@launch
+                }
+                openTransferTarget(task, ctx, netId, path, isFolder)
+            }
+            return
+        }
+        openTransferTarget(task, ctx, netId, path, isFolder)
+    }
+
+
+    /**
+     * 探测传输记录的目标文件在远端是否还在。
+     * 只列目标所在目录并按名字比对：无 stat 接口时这是最轻的一次查询；
+     * 连接不可用 / 探测失败一律视为「还在」，交给后续打开流程给出真实错误，
+     * 避免网络抖动把正常文件误判成丢失。
+     */
+    private suspend fun AppViewModel.targetExistsRemote(
+        task: TransferTask, ctx: FileContext, netId: String?, path: String
+    ): Boolean {
+        val name = path.trimEnd('/').substringAfterLast('/').ifBlank { return true }
+        val parent = path.trimEnd('/').substringBeforeLast('/').ifBlank { "/" }
+        val entries = withContext(Dispatchers.IO) {
+            runCatching {
+                when (ctx) {
+                    FileContext.SYNO -> state.session?.let { dsm.list(it, parent) }.orEmpty()
+                    FileContext.NET -> state.connections.firstOrNull { it.id == netId }
+                        ?.let { network.list(it, parent) }.orEmpty()
+                    FileContext.LOCAL -> emptyList()
+                }
+            }.getOrElse { emptyList() }
+        }
+        // 探测不出结果（无会话 / 无连接 / 目录为空且拿不准）时不误判为丢失。
+        if (entries.isEmpty()) return true
+        return entries.any { it.name == name }
+    }
+
+
+    /**
+     * 跳转到传输目标「所在目录」：文件跳到它的父目录，文件夹跳到它自己。
+     * 与文件夹记录「打开」进目录同一效果，供文件传输详情里的「显示」按钮用
+     * （用户 2026-12-21）。文件丢失时也有效——父目录通常还在，跳过去正好核对。
+     */
+    internal fun AppViewModel.revealTransferTarget(task: TransferTask) {
+        val raw = transferTargetPathOf(task).trim()
+        if (raw.isBlank()) {
+            state = state.copy(message = "这条记录没有保存目标位置")
+            return
+        }
+        val ctx = targetContextOf(task) ?: FileContext.LOCAL
+        val netId = if (ctx == FileContext.NET) remoteConnectionIdFor(task) else null
+        val normalized = if (ctx == FileContext.LOCAL) raw.trimEnd('/') else normalizeRemotePath(raw)
+        val dir = if (transferIsFolderTask(task)) {
+            normalized
+        } else {
+            normalized.trimEnd('/').substringBeforeLast('/').ifBlank { if (ctx == FileContext.LOCAL) state.localRoot else "/" }
+        }
+        enterTransferFolder(ctx, netId, dir)
+    }
+
+
+    /** 目标确认存在后，按文件 / 文件夹走各自的打开方式（从 openTransferTask 拆出）。 */
+    private fun AppViewModel.openTransferTarget(
+        task: TransferTask, ctx: FileContext, netId: String?, path: String, isFolder: Boolean
+    ) {
         // 文件：不跳目录、也不关传输页，就地弹「打开方式」——记录列表留在原处，
         // 取消或从外部应用回来看到的还是刚才那一屏。
         if (!isFolder) {
@@ -1257,7 +1576,14 @@ private fun AppViewModel.startTransferWork(
                 }
             } ?: false
             val current = transfers.firstOrNull { it.id == task.id }
-            val cancelled = TransferCancellation.isCancelled(task.id) || current?.status == TransferStatus.PAUSED
+            // 文件夹里只要还有子项停在「已暂停」，整批就是暂停态，不能因为
+            // 「没有失败项」被 ok 判成 SUCCESS（用户 2026-12-21：全暂停后卡片显示已完成）。
+            // 先看子项状态再看任务状态：downloadToLocal 末尾已同步把任务置 PAUSED，
+            // 这里再兜一层，覆盖子项异步回写与完成回调之间的竞态。
+            val children = current?.children.orEmpty()
+            val hasPausedChild = children.any { it.status == TransferChildStatus.PAUSED }
+            val cancelled = TransferCancellation.isCancelled(task.id) ||
+                current?.status == TransferStatus.PAUSED || hasPausedChild
             // 统一用 PAUSED 替代 CANCELLED：取消概念已去除。
             val status = when {
                 cancelled -> TransferStatus.PAUSED
@@ -1318,7 +1644,7 @@ private fun AppViewModel.startTransferWork(
             }
         }
         transferJobs[task.id] = job
-        job.invokeOnCompletion { transferJobs.remove(task.id) }
+        job.invokeOnCompletion { if (transferJobs[task.id] === job) transferJobs.remove(task.id) }
         return job
     }
 
@@ -1357,10 +1683,14 @@ internal fun AppViewModel.cancelTransfer(id: String, fromRegistry: Boolean = fal
         if (!fromRegistry) TransferCancellation.request(id)
         transferJobs.remove(id)?.cancel()
         updateTransfer(id) { task ->
-            if (task.status == TransferStatus.RUNNING) {
+            // 与单条 pauseTransfer 同一口径：批量暂停 / 通知栏取消也必须把 RUNNING、QUEUED
+            // 子项一并标记为 PAUSED。此前这里只改任务状态，明细仍停在「等待中」，
+            // 用户看到的正是「文件夹已暂停但明细还是等待中」（用户 2026-12-21）。
+            if (task.status == TransferStatus.RUNNING || task.status == TransferStatus.PAUSED) {
                 task.copy(
                     status = TransferStatus.PAUSED,
-                    error = "已暂停"
+                    error = "已暂停",
+                    children = childrenPausedOnGlobalPause(task.children)
                 )
             } else task
         }
@@ -1529,17 +1859,21 @@ internal fun AppViewModel.pauseTransferChild(task: TransferTask, child: Transfer
     }
 
 
-    /** 恢复单个子项：回到队首并从 .part 续传。控制器已消失时回退为单文件重新下载。 */
+    /** 恢复单个子项：任务仍在跑时回到队首；任务已暂停时只重建这一个文件的下载。 */
 internal fun AppViewModel.resumeTransferChild(task: TransferTask, child: TransferChild) {
         if (task.mode != TransferMode.DOWNLOAD) return
+        val liveStatus = transfers.firstOrNull { it.id == task.id }?.status
         val ctrl = childControls[task.id]
-        if (ctrl != null && ctrl.resume(child.key)) {
+        // 只有任务确实还在 RUNNING、控制器与 worker 都在时才走队列恢复。
+        // 「任务已 PAUSED 但 job 尚未完全退出」的窗口里 ctrl 可能还在，
+        // 此时 resume 只改状态却无人消费队列，必须走单文件重建。
+        val workerAlive = transferJobs[task.id]?.isActive == true
+        if (liveStatus == TransferStatus.RUNNING && ctrl != null && workerAlive && ctrl.resume(child.key)) {
             updateTransferChild(task.id, child.key, TransferChildStatus.QUEUED, 0L)
             state = state.copy(message = "已恢复「${child.name.substringAfterLast('/')}」，将从断点继续")
         } else {
-            // 任务已结束 / 控制器已清理：按单文件重新下载（retryTransferChild 只收 FAILED，
-            // 这里临时把子项视为失败项交给它重建请求）。
-            retryTransferChild(task, child.copy(status = TransferChildStatus.FAILED))
+            state = state.copy(message = "已恢复「${child.name.substringAfterLast('/')}」，将从断点继续")
+            resumeTransfer(task, onlyChildKey = child.key)
         }
     }
 
@@ -1650,8 +1984,12 @@ internal fun AppViewModel.launchTransferTask(
                 } ?: false
             }.getOrElse { false }
             val current = transfers.firstOrNull { it.id == task.id }
+            // 与 startTransferWork 同一口径：文件夹还有子项停在「已暂停」时整批判暂停，
+            // 不能因为没有失败项就被 ok 覆盖成 SUCCESS。
+            val children = current?.children.orEmpty()
+            val hasPausedChild = children.any { it.status == TransferChildStatus.PAUSED }
             val cancelled = TransferCancellation.isCancelled(task.id) ||
-                current?.status == TransferStatus.PAUSED
+                current?.status == TransferStatus.PAUSED || hasPausedChild
             // 统一用 PAUSED 替代 CANCELLED：取消概念已去除，暂停保留在进行中栏。
             val status = when {
                 cancelled -> TransferStatus.PAUSED
@@ -1701,7 +2039,7 @@ internal fun AppViewModel.launchTransferTask(
             TransferCancellation.clear(task.id)
         }
         transferJobs[task.id] = job
-        job.invokeOnCompletion { transferJobs.remove(task.id) }
+        job.invokeOnCompletion { if (transferJobs[task.id] === job) transferJobs.remove(task.id) }
         return task.id
     }
 
@@ -1865,7 +2203,10 @@ internal fun AppViewModel.updateTransferChild(
         updateTransfer(taskId) { task ->
             val updated = task.children.map { c ->
                 if (c.key != key) c else c.copy(
-                    status = status ?: c.status,
+                    // 任务整体暂停后，worker 在途的迟到回写不得把明细从「已暂停」改回
+                    // 「传输中 / 等待中」（用户 2026-12-21）。恢复单项时任务先置 RUNNING，
+                    // 不受此守卫影响。
+                    status = childStatusAfterReport(task.status, status, c.status),
                     completedBytes = bytes ?: c.completedBytes,
                     error = error ?: c.error,
                     target = target ?: c.target,
@@ -1889,7 +2230,12 @@ internal suspend fun AppViewModel.downloadToLocal(
         onTotal: (Int) -> Unit = {},
         onTotalBytes: (Long) -> Unit = {},
         onTarget: (String) -> Unit = {},
-        resume: Boolean = false
+        resume: Boolean = false,
+        /**
+         * 单项恢复：只下载这一条子项、不重建子项表，但仍把它的进度写回原任务。
+         * 这是「恢复一个明细只下一个」的唯一入口，不会重列目录、不会触碰其它子项状态。
+         */
+        singleChildKey: String? = null
     ): Boolean {
         val dir = destination.path
 
@@ -1940,6 +2286,11 @@ internal suspend fun AppViewModel.downloadToLocal(
         items.forEach { item ->
             if (item.isFolder) collect(item, item.name, 0) else pending += relFor(item) to item
         }
+        // 单项恢复的 key 来自原任务记录，必须原样沿用；否则 reportChild 会按新算出的
+        // 文件名更新一个不存在的子项，界面上的那一条永远停在「等待中」。
+        if (singleChildKey != null && pending.size == 1) {
+            pending[0] = singleChildKey to pending[0].second
+        }
         val fileEntries = pending.mapNotNull { it.second }
         val fileCount = fileEntries.size
         onTotal(fileCount.coerceAtLeast(1))
@@ -1954,6 +2305,8 @@ internal suspend fun AppViewModel.downloadToLocal(
         // 「这次下进来的是哪个文件」，只按文件夹路径没法删里面的东西。
         // 纯单文件保持空，UI 不显示明细。
         val withChildren = fileCount > 1 || items.any { it.isFolder }
+        // 单项恢复不重建子项表，但仍要把这一条的状态 / 进度写回原任务。
+        val reportChildren = withChildren || singleChildKey != null
         // 恢复 / 重新下载前先记下上一轮对每个文件的判定：跳过分支要用它区分
         // 「本任务下好的」和「用户本来就有的同名文件」。整表重建会把这两个语义冲掉。
         val knownPreExisting = if (taskId.isNotBlank()) {
@@ -1980,8 +2333,12 @@ internal suspend fun AppViewModel.downloadToLocal(
                 },
                 keepKnown = knownPreExisting.isNotEmpty()
             )
-        } else if (taskId.isNotBlank() && knownPreExisting.isNotEmpty()) {
+        } else if (shouldClearTransferChildren(taskId, knownPreExisting.keys, singleChildKey)) {
             // 这次只剩一个文件：上一轮带过来的逐文件明细已经不适用，撤掉。
+            // 单项恢复例外：这里只下一个文件，但原任务的其余子项表必须原样保留，
+            // 否则 clearTransferChildren 会把全部明细抹掉，reportChild 再往空表里
+            // 写状态也写不进去——明细消失、卡片不再可展开，用户只能改点整批恢复，
+            // 表现就是「恢复一个明细结果全部下载」（用户 2026-12-21）。
             clearTransferChildren(taskId)
         }
 
@@ -2019,9 +2376,21 @@ internal suspend fun AppViewModel.downloadToLocal(
 
         // 多文件用可抢占队列调度：支持单文件暂停 / 恢复续传 / 提前开始。
         // 单文件（children 为空）不需要控制器，走原来的单趟下载。
-        val control: ChildDownloadControl? = if (withChildren && taskId.isNotBlank()) {
+        // 单项恢复例外：虽然这次只有一个文件，但它属于原文件夹任务，其它明细仍是
+        // 用户暂停的。必须建立控制器（否则 pauseTransferChild 找不到控制器、暂停失效），
+        // 且只把这一个明细入队；其余暂停项登记进暂停区，让 pausedCount() 如实反映
+        // 「还有暂停项」，任务不会被误判成 SUCCESS（用户 2026-12-21）。
+        val control: ChildDownloadControl? = if ((withChildren || singleChildKey != null) && taskId.isNotBlank()) {
             (childControls.getOrPut(taskId) { ChildDownloadControl() }).also { c ->
-                c.enqueueAll(pending.mapNotNull { (rel, e) -> e?.let { rel } })
+                if (singleChildKey != null) {
+                    val otherPaused = transfers.firstOrNull { it.id == taskId }?.children
+                        ?.filter { it.key != singleChildKey && it.status == TransferChildStatus.PAUSED }
+                        ?.map { it.key }.orEmpty()
+                    if (otherPaused.isNotEmpty()) c.pauseAll(otherPaused)
+                    c.enqueueAll(listOf(singleChildKey))
+                } else {
+                    c.enqueueAll(pending.mapNotNull { (rel, e) -> e?.let { rel } })
+                }
             }
         } else null
         // key 就是相对路径；供 worker 按 key 取回文件条目。
@@ -2085,7 +2454,7 @@ internal suspend fun AppViewModel.downloadToLocal(
             rel: String, status: TransferChildStatus, bytes: Long,
             error: String? = null, target: String? = null, preExisting: Boolean? = null
         ) {
-            if (withChildren) updateTransferChild(
+            if (reportChildren) updateTransferChild(
                 taskId, key = rel, status = status, bytes = bytes,
                 error = error, target = target, preExisting = preExisting
             )
@@ -2122,9 +2491,10 @@ internal suspend fun AppViewModel.downloadToLocal(
                     preExisting = knownPreExisting[rel] ?: knownPreExisting.isEmpty()
                 )
                 onProgress(bumpFinished()); onBytes(aggregateBytes())
-                if (fileCount == 1) {
+                if (fileCount == 1 && singleChildKey == null) {
                     // 单文件没有 children 可记 preExisting：必须把 target 指向这份原有文件并打标，
                     // 否则删除任务会拿 target 当本任务产物删掉用户文件。
+                    // 单项恢复属于文件夹任务，target 必须继续指向目录，不能改写成子文件路径。
                     onTarget(target.absolutePath)
                     updateTransfer(taskId) { it.copy(targetPreExisting = true) }
                 }
@@ -2144,11 +2514,11 @@ internal suspend fun AppViewModel.downloadToLocal(
             // 记下被避开的原名：删任务时绝不能把它当成本任务产物删掉。
             val conflictOriginal = if (unique.absolutePath != target.absolutePath) target.absolutePath else null
             if (conflictOriginal != null) {
-                if (withChildren) updateTransferChild(taskId, rel, conflictOriginal = conflictOriginal)
+                if (reportChildren) updateTransferChild(taskId, rel, conflictOriginal = conflictOriginal)
                 else updateTransfer(taskId) { it.copy(conflictOriginal = conflictOriginal) }
             }
             unique.parentFile?.mkdirs()
-            if (fileCount == 1) onTarget(unique.absolutePath)
+            if (fileCount == 1 && singleChildKey == null) onTarget(unique.absolutePath)
             /**
              * 网络协议直接写最终文件名、没有 .part：一旦中断，磁盘上留下的就是
              * 「名字对、内容不全」的文件，恢复时会被当成已存在而改名，用户看到的
@@ -2349,7 +2719,7 @@ internal suspend fun AppViewModel.downloadToLocal(
                 // 只有 1 个文件：没有子项调度，一次下载即可。
                 // rel 必须用队列里的 key（可能是「文件夹名/文件名」），
                 // 不能用 entry.name——否则「只有一个文件的文件夹」会被拍平到目标根目录。
-                val onlyKey = pending.firstOrNull { it.second != null }?.first
+                val onlyKey = singleChildKey ?: pending.firstOrNull { it.second != null }?.first
                 val only = onlyKey?.let { entryByKey[it] }
                 if (onlyKey != null && only != null) runOne(onlyKey, only, resume)
             } else {

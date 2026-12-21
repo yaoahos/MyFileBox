@@ -521,18 +521,9 @@ internal fun SectionViewToggle(state: MyFileBoxState, vm: AppViewModel, key: Str
     val grid = vm.viewMode(tab) == "grid"
     // 选择态下不给切视图：宫格↔列表会清空布局重排，勾选位置跟着跳。
     val enabled = !state.homeSelecting
-    // 与内部层级的切换按钮保持同一套样式：onSurface + 21dp，
-    // 触控区统一 40dp（裸 IconButton 带 48dp 最小触控区，会把首页标题栏撑高）。
-    val interaction = remember { MutableInteractionSource() }
-    IconButton(
-        onClick = { vm.toggleView(tab) },
-        enabled = enabled,
-        interactionSource = interaction,
-        // 按钮点击要有淡片反馈（原先裸 IconButton 的 ripple 很浅、轻点几乎看不到）。
-        modifier = Modifier
-            .size(40.dp)
-            .pressFeedback(interaction, enabled = enabled, radius = 20.dp, pressedScale = 0.94f)
-    ) {
+    // 与内部层级的切换按钮保持同一套样式：onSurface + 21dp。
+    // 单层淡片反馈：原先 IconButton + pressFeedback 叠两层（用户 2026-12-21）。
+    RipplelessIconButton(onClick = { vm.toggleView(tab) }, enabled = enabled) {
         Icon(
             if (grid) Icons.AutoMirrored.Outlined.ViewList else Icons.Outlined.GridView,
             contentDescription = if (grid) "切换为列表" else "切换为宫格",

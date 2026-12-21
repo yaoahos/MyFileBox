@@ -427,10 +427,9 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                     // 默认 48dp 最小触控区，会把整行撑到 48dp；选择态只有 40dp 的全选按钮，
                     // 行高回落 → 整条标题栏矮 4dp，列表跟着上移，看起来就是「选择时跳一下」。
                     // 选择态下也不给切视图：宫格↔列表会把整个列表重排，勾选位置跟着跳。
-                    IconButton(
+                    RipplelessIconButton(
                         onClick = { vm.toggleViewFor(browser.ctx) },
-                        enabled = !selecting,
-                        modifier = Modifier.size(40.dp)
+                        enabled = !selecting
                     ) {
                         Icon(
                             if (vm.viewModeFor(browser.ctx) == "grid") Icons.AutoMirrored.Outlined.ViewList else Icons.Outlined.GridView,
@@ -1083,11 +1082,8 @@ fun SortMenuButton(
         if (!enabled) expanded = false
     }
     Box {
-        IconButton(
-            onClick = { expanded = true },
-            enabled = enabled,
-            modifier = Modifier.size(40.dp)
-        ) {
+        // 单层反馈：裸 IconButton 自带 ripple，与全应用淡片口径不一（用户 2026-12-21）。
+        RipplelessIconButton(onClick = { expanded = true }, enabled = enabled) {
             Icon(
                 Icons.AutoMirrored.Outlined.Sort,
                 "排序",
@@ -1164,11 +1160,11 @@ private fun FileGridCard(
         Column(
             Modifier
                 .clip(shape)
-                .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = .45f) else Color.Transparent)
+                .background(if (selected) selectedRowBackground() else Color.Transparent)
                 .then(
                     if (selected || selecting) Modifier.border(
-                        width = if (selected) 2.dp else 1.dp,
-                        color = if (selected) primary else MaterialTheme.colorScheme.outline.copy(alpha = .5f),
+                        width = if (selected) 1.5.dp else 1.dp,
+                        color = if (selected) selectedControlOutlineColor() else MaterialTheme.colorScheme.outline.copy(alpha = .5f),
                         shape = shape
                     ) else Modifier
                 )
@@ -1548,24 +1544,30 @@ private fun TransferDestRow(
 ) {
     val primary = MaterialTheme.colorScheme.primary
     val shape = RoundedCornerShape(14.dp)
+    val rowInteraction = remember { MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
             .padding(vertical = 3.dp)
             .clip(shape)
             .background(
-                if (selected) MaterialTheme.colorScheme.primaryContainer
+                if (selected) selectedRowBackground()
                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
             )
+            // 自带底色：亮片盖在内容之上（pressOverlay），去系统矩形波纹。
+            .pressOverlay(rowInteraction, radius = 14.dp)
             .then(
                 Modifier.border(
-                    width = if (selected) 2.dp else 1.dp,
-                    color = if (selected) primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                    width = if (selected) 1.5.dp else 1.dp,
+                    color = if (selected) selectedControlOutlineColor() else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
                     shape = shape
                 )
             )
             // 与其他位置选择保持一致：点整行 = 进入该目录，右侧按钮 = 选中它。
-            .clickable(onClick = { if (onEnter != null) onEnter() else onSelect() })
+            .hapticClickable(
+                interactionSource = rowInteraction,
+                onClick = { if (onEnter != null) onEnter() else onSelect() }
+            )
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1590,7 +1592,10 @@ private fun TransferDestRow(
             Modifier
                 .size(30.dp)
                 .clip(CircleShape)
-                .clickable(onClick = onSelect),
+                // 整行已用 rowInteraction 画亮片（pressOverlay），这里复用同一个
+                // interactionSource 并去掉系统波纹：点勾圈时整行一起亮，
+                // 不再叠出第二块亮片 / 矩形波纹（用户 2026-12-21「触感反馈是否统一」）。
+                .hapticClickable(interactionSource = rowInteraction, onClick = onSelect),
             contentAlignment = Alignment.Center
         ) {
             Icon(

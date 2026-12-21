@@ -1,5 +1,7 @@
 package com.yaoahos.myfilebox.android.ui
 
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -14,9 +16,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -30,12 +34,13 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +48,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
@@ -422,6 +430,10 @@ fun AppearanceScreen(state: MyFileBoxState, vm: AppViewModel) {
 /**
  * 主题色调节滑块。0.5x ~ 1.5x，1.0x 居中为原样；数值以百分比显示（50% ~ 150%）。
  * 拖动即时生效（prefs 改动触发整棵 UI 重组）。
+ *
+ * 不再用 M3 Slider：它的可拖动命中区只有轨道中段（拇指半径内缩），用户反馈
+ * 「只有选中滑块左侧部位才能拖动」。这里整条轨道（含两端）都响应按下与拖动，
+ * x 位置直接线性映射到倍率，宽度从 onGloballyPositioned 取真实像素，缩放字体下也对。
  */
 @Composable
 private fun AccentAdjustSlider(
@@ -429,22 +441,83 @@ private fun AccentAdjustSlider(
     value: Float,
     onChange: (Float) -> Unit
 ) {
+    val density = LocalDensity.current
+    var trackWidthPx by remember { mutableFloatStateOf(0f) }
+    val currentOnChange = rememberUpdatedState(onChange)
+    val fraction = ((value - ACCENT_ADJUST_MIN) / (ACCENT_ADJUST_MAX - ACCENT_ADJUST_MIN)).coerceIn(0f, 1f)
+    val thumbDp = 16.dp
+    val thumbPx = with(density) { thumbDp.toPx() }
+    // 拇指圆心可移动的范围 = 轨道宽 - 拇指直径；两端留半个拇指，不与轨道边缘齐平。
+    // 注意：宽度要在 pointerInput 回调里现取实时值——首次组合时 trackWidthPx 还是 0，
+    // 若把 travelPx 在组合期算好交给 pointerInput(Unit)，它会一直用那个 0，拖动永远无效。
+    val travelPx = (trackWidthPx - thumbPx).coerceAtLeast(0f)
+    val thumbOffsetDp = with(density) { (travelPx * fraction).toDp() }
+
+    fun applyAt(x: Float) {
+        if (trackWidthPx <= 0f) return
+        val travel = (trackWidthPx - thumbPx).coerceAtLeast(0f)
+        if (travel <= 0f) return
+        val center = x.coerceIn(0f, trackWidthPx)
+        val f = ((center - thumbPx / 2f) / travel).coerceIn(0f, 1f)
+        currentOnChange.value(ACCENT_ADJUST_MIN + f * (ACCENT_ADJUST_MAX - ACCENT_ADJUST_MIN))
+    }
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
     ) {
         Text(label, fontSize = 12.sp, modifier = Modifier.weight(1f))
-        Slider(
-            value = value,
-            onValueChange = onChange,
-            valueRange = ACCENT_ADJUST_MIN..ACCENT_ADJUST_MAX,
-            modifier = Modifier.weight(3f)
-        )
+        Box(
+            Modifier
+                .weight(3f)
+                // 40dp 高触控区：整条轨道上下都留出手指命中余量，不再只有中间一条线能拖。
+                .height(40.dp)
+                .onGloballyPositioned { trackWidthPx = it.size.width.toFloat() }
+                // 单击轨道跳到对应倍率（M3 Slider 原有行为，换掉后要保留）。
+                .pointerInput(trackWidthPx) { detectTapGestures { applyAt(it.x) } }
+                .pointerInput(trackWidthPx) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { applyAt(it.x) },
+                        onHorizontalDrag = { change, _ ->
+                            applyAt(change.position.x)
+                            // 吞掉水平位移，避免外层页面返回 / 切底栏手势抢走拖动。
+                            change.consume()
+                        }
+                    )
+                },
+            contentAlignment = Alignment.CenterStart
+        ) {
+            // 底轨
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            )
+            // 已选段：从起点到拇指圆心
+            Box(
+                Modifier
+                    .fillMaxWidth(fraction)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(MaterialTheme.colorScheme.primary)
+            )
+            // 拇指
+            Box(
+                Modifier
+                    .offset(x = thumbOffsetDp)
+                    .size(thumbDp)
+                    .clip(RoundedCornerShape(50))
+                    .background(MaterialTheme.colorScheme.primary)
+            )
+        }
         Text(
             "${Math.round(value * 100)}%",
             fontSize = 12.sp,
             color = MutedText,
-            modifier = Modifier.padding(start = 6.dp)
+            // 固定最小宽度：数值从 100% 变 150% 时右侧文字不撑开，滑块轨道宽度保持稳定。
+            modifier = Modifier.padding(start = 6.dp).widthIn(min = 40.dp)
         )
     }
 }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -554,19 +555,26 @@ private fun RecycleRow(
     showFolderCount: Boolean = true
 ) {
     val primary = MaterialTheme.colorScheme.primary
+    // 与文件列表行同一口径的按压亮片：此前只有 hapticCombinedClickable（无波纹），
+    // 点下去没有视觉反馈（用户 2026-12-21）。默认 pressFill，圆角跟行形状 12dp。
+    val rowInteraction = remember { MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = .45f) else Color.Transparent)
+            .background(if (selected) selectedRowBackground() else Color.Transparent)
             .then(
                 if (selected) Modifier.border(
-                    width = 2.dp,
-                    color = primary,
+                    width = 1.5.dp,
+                    color = selectedControlOutlineColor(),
                     shape = RoundedCornerShape(12.dp)
                 ) else Modifier
             )
-            .hapticCombinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .pressFeedback(rowInteraction, radius = 12.dp)
+            .hapticCombinedClickable(
+                interactionSource = rowInteraction,
+                onClick = onClick, onLongClick = onLongClick
+            )
             // 与列表行（FileRow / FolderListRow）同一套内边距：横向 14、纵向 9。
             .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -666,14 +674,20 @@ private fun RecycleGridCard(
 ) {
     val shape = RoundedCornerShape(10.dp)
     val primary = MaterialTheme.colorScheme.primary
+    // 宫格同样补按压亮片：与文件宫格、网络宫格同口径，圆角跟卡片 10dp。
+    val tileInteraction = remember { MutableInteractionSource() }
     Column(
         Modifier
             .clip(shape)
-            .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = .45f) else Color.Transparent)
+            .background(if (selected) selectedRowBackground() else Color.Transparent)
             .then(
-                if (selected) Modifier.border(2.dp, primary, shape) else Modifier
+                if (selected) Modifier.border(1.5.dp, selectedControlOutlineColor(), shape) else Modifier
             )
-            .hapticCombinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .pressFeedback(tileInteraction, radius = 10.dp)
+            .hapticCombinedClickable(
+                interactionSource = tileInteraction,
+                onClick = onClick, onLongClick = onLongClick
+            )
             .padding(horizontal = 2.dp, vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -802,10 +816,17 @@ private fun RecycleDetailDialog(
 
 @Composable
 private fun DetailLine(label: String, value: String, onClick: (() -> Unit)? = null) {
+    val rowInteraction = remember { MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick) else Modifier)
+            .then(
+                if (onClick != null) Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .pressFeedback(rowInteraction, radius = 8.dp)
+                    .hapticClickable(interactionSource = rowInteraction, onClick = onClick)
+                else Modifier
+            )
     ) {
         Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(64.dp))
         Text(value, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)

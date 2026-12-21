@@ -578,11 +578,11 @@ fun FolderListRow(
             .fillMaxWidth()
             .clip(shape)
             .pressFeedback(interaction, radius = 12.dp)
-            .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = .45f) else Color.Transparent)
+            .background(if (selected) selectedRowBackground() else Color.Transparent)
             .then(
                 if (selected || selecting) Modifier.border(
-                    width = if (selected) 2.dp else 1.dp,
-                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = .5f),
+                    width = if (selected) 1.5.dp else 1.dp,
+                    color = if (selected) selectedControlOutlineColor() else MaterialTheme.colorScheme.outline.copy(alpha = .5f),
                     shape = shape
                 ) else Modifier
             )
@@ -773,11 +773,11 @@ private fun HomeFileTile(
     Column(
         modifier
             .clip(shape)
-            .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = .5f) else Color.Transparent)
+            .background(if (selected) selectedRowBackground() else Color.Transparent)
             .then(
                 if (selected || selecting) Modifier.border(
-                    width = if (selected) 2.dp else 1.dp,
-                    color = if (selected) primary else MaterialTheme.colorScheme.outline.copy(alpha = .5f),
+                    width = if (selected) 1.5.dp else 1.dp,
+                    color = if (selected) selectedControlOutlineColor() else MaterialTheme.colorScheme.outline.copy(alpha = .5f),
                     shape = shape
                 ) else Modifier
             )
@@ -840,11 +840,11 @@ private fun FolderTile(
     Column(
         modifier
             .clip(shape)
-            .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = .5f) else Color.Transparent)
+            .background(if (selected) selectedRowBackground() else Color.Transparent)
             .then(
                 if (selected || selecting) Modifier.border(
-                    width = if (selected) 2.dp else 1.dp,
-                    color = if (selected) primary else MaterialTheme.colorScheme.outline.copy(alpha = .5f),
+                    width = if (selected) 1.5.dp else 1.dp,
+                    color = if (selected) selectedControlOutlineColor() else MaterialTheme.colorScheme.outline.copy(alpha = .5f),
                     shape = shape
                 ) else Modifier
             )
@@ -934,11 +934,11 @@ fun BrowserFolderTile(
     Column(
         Modifier
             .clip(shape)
-            .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = .45f) else Color.Transparent)
+            .background(if (selected) selectedRowBackground() else Color.Transparent)
             .then(
                 if (selected || selecting) Modifier.border(
-                    width = if (selected) 2.dp else 1.dp,
-                    color = if (selected) primary else MaterialTheme.colorScheme.outline.copy(alpha = .5f),
+                    width = if (selected) 1.5.dp else 1.dp,
+                    color = if (selected) selectedControlOutlineColor() else MaterialTheme.colorScheme.outline.copy(alpha = .5f),
                     shape = shape
                 ) else Modifier
             )

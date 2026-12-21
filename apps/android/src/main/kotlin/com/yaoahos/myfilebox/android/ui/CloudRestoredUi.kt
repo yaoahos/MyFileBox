@@ -159,6 +159,9 @@ fun RestoredMarkDot(
         Box(
             Modifier
                 .size(touchSize)
+                // 与全局一致：圆形触摸区配圆形亮片，形状跟随宿主（半径=尺寸一半）。
+                // 此前只有 hapticCombinedClickable（无波纹）而无亮片，点下没有任何反馈。
+                .pressFeedback(interaction, radius = touchSize / 2)
                 .hapticCombinedClickable(
                     interactionSource = interaction,
                     onClick = onClick,

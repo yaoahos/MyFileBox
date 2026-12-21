@@ -590,15 +590,9 @@ fun ActiveFilterBar(vm: AppViewModel, matched: Int? = null, total: Int? = null) 
 
 @Composable
 fun HeaderIcon(icon: ImageVector, label: String, onClick: () -> Unit) {
-    val interaction = remember { MutableInteractionSource() }
-    IconButton(
-        onClick = onClick,
-        // 按钮按压给淡片（用户 2026-12-17：点击按钮没有触感亮片）；纯缩放 40dp 按钮太弱。
-        modifier = Modifier
-            .size(40.dp)
-            .pressFeedback(interaction, radius = 20.dp, pressedScale = 0.94f),
-        interactionSource = interaction
-    ) {
+    // 单层反馈：M3 IconButton 自带 ripple，再叠 pressFeedback 会亮两层（用户 2026-12-21）。
+    // RipplelessIconButton 关掉系统波纹，只留统一淡片。
+    RipplelessIconButton(onClick = onClick) {
         Icon(icon, label, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(21.dp))
     }
 }

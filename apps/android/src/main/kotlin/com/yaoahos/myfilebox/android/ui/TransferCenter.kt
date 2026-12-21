@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -40,7 +40,6 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Pause
@@ -57,13 +56,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -115,6 +110,20 @@ private fun fullTime(epoch: Long): String =
  * 长路径 / 长文件名在窄屏上要能完整换行：路径本身没有空格，Compose 默认不会断行。
  * 在分隔符后和长连续段中间插入零宽空格，只影响排版，复制出来的仍是原字符串。
  */
+/**
+ * 文件明细的显示名：只去掉最外层父文件夹，保留其余层级。
+ * child.name 在文件夹下载里是「文件夹名/相对路径」：第一层与卡片标题重复，显示出来
+ * 会让用户以为有两层同名文件夹；但更深的子目录是有意义的信息，不能一起截掉。
+ * 例：下载 a 文件夹时，a/1.txt → 1.txt，a/b/1.txt → b/1.txt（用户 2026-12-21）。
+ * 单文件名（无 /）原样返回，避免把文件名本身当成父目录吞掉。
+ */
+internal fun childDisplayName(name: String): String {
+    val trimmed = name.trimEnd('/')
+    val slash = trimmed.indexOf('/')
+    return if (slash >= 0) trimmed.substring(slash + 1).ifBlank { trimmed } else trimmed
+}
+
+
 private fun wrapLongPath(value: String): String {
     if (value.length <= 18) return value
     val out = StringBuilder(value.length + 16)
@@ -136,28 +145,33 @@ private fun wrapLongPath(value: String): String {
  */
 @Composable
 fun TransferCenter(state: MyFileBoxState, vm: AppViewModel) {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
     var confirmClear by remember { mutableStateOf(false) }
     val visible = vm.transfers.filterNot { it.quiet }
     // 排队中的也算「进行中」：多选传输按条目拆成多条记录，还没轮到的显示「等待中」。
-    val running = visible.filter {
-        it.status == TransferStatus.RUNNING || it.status == TransferStatus.QUEUED ||
-            it.status == TransferStatus.PAUSED
-    }
-    val history = visible.filter { it.status != TransferStatus.RUNNING && it.status != TransferStatus.PAUSED }
-    // 多选是传输中心全局的，不按 Tab 分开：用户在「进行中」长按选中两条、
-    // 切到「记录」再选一条，底栏的批量操作应当一起处理它们。
+    // 不再分「进行中 / 记录」两栏：用户 2026-12-20 要求全部放在同一列表，
+    // 按进行中状态排序区分。transfers 本身新任务在前，stable sort 保留组内顺序。
+    fun isActive(s: TransferStatus) = s == TransferStatus.RUNNING || s == TransferStatus.QUEUED ||
+        s == TransferStatus.PAUSED
+    val running = visible.filter { isActive(it.status) }
+    val history = visible.filterNot { isActive(it.status) }
+    val shown = visible.sortedByDescending { isActive(it.status) }
+    // 多选是传输中心全局的，不按状态分开：跨状态选中的底栏批量操作一起处理。
     val selecting = state.transferSelecting
     val selectedIds = state.transferSelected
     var menuTask by remember { mutableStateOf<TransferTask?>(null) }
     var detailTask by remember { mutableStateOf<TransferTask?>(null) }
-    var confirmDeleteFiles by remember { mutableStateOf(false) }
-    val pagerState = androidx.compose.foundation.pager.rememberPagerState(initialPage = 0) { 2 }
-    val coroutineScope = rememberCoroutineScope()
-    androidx.compose.runtime.LaunchedEffect(pagerState.currentPage) { tab = pagerState.currentPage }
-    androidx.compose.runtime.LaunchedEffect(tab) {
-        if (pagerState.currentPage != tab) pagerState.animateScrollToPage(tab)
+    // 目标文件丢失的通知从 VM 来（异步探测结果）：统一弹详情弹窗。
+    val detailRequest = state.transferDetailRequest
+    LaunchedEffect(detailRequest) {
+        if (detailRequest != null) {
+            detailTask = vm.transfers.firstOrNull { it.id == detailRequest }
+            vm.clearTransferDetailRequest()
+        }
     }
+    var confirmDeleteFiles by remember { mutableStateOf(false) }
+    // 文件夹 / 多选任务单击展开的 id 集合：展开后 inline 显示每个子文件的进度与操作。
+    // 展开是纯 UI 瞬时状态，不跨进程重建，用 remember 即可（Set 无 rememberSaveable Saver）。
+    var expandedTasks by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     // 返回由 PageHost 的 BackHandler 统一处理（closeTransferCenter 在 performBack 中）。
 
@@ -211,99 +225,79 @@ fun TransferCenter(state: MyFileBoxState, vm: AppViewModel) {
 
         // 标题下方不再挂说明行。
         //
-        // 原先那行会写「N 个任务正在传输 · M 个已暂停 / 查看传输进度和记录」。
-        // 前一种信息在 Tab 上的计数里已经有了（「进行中 3」），后一种是纯粹的废话；
-        // 用户明确要求「去除传输页顶部标题下方的说明」。要立刻知道几条在传，
-        // 看下面 Tab 的角标即可。
-
-        // Tab 切换条：进行中 / 记录，样式与首页分栏一致。
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 10.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            TransferTab("进行中", running.size, pagerState.currentPage == 0, Modifier.weight(1f)) {
-                coroutineScope.launch { pagerState.animateScrollToPage(0) }
+        // 用户 2026-12-20 要求去除「进行中 / 记录」分栏：全部任务放在同一列表，
+        // 按进行中状态排序区分（进行中的排前面，其余按时间倒序），不再需要角标说明。
+        if (shown.isEmpty()) {
+            Column(
+                Modifier.fillMaxWidth().fillMaxHeight().padding(vertical = 58.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    Icons.Outlined.CloudUpload,
+                    null,
+                    tint = MutedText.copy(alpha = 0.55f),
+                    modifier = Modifier.size(44.dp)
+                )
+                Text(
+                    "还没有传输任务",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 10.dp)
+                )
             }
-            TransferTab("记录", history.size, pagerState.currentPage == 1, Modifier.weight(1f)) {
-                coroutineScope.launch { pagerState.animateScrollToPage(1) }
-            }
-        }
-
-        androidx.compose.foundation.pager.HorizontalPager(
-            state = pagerState,
-            modifier = Modifier.fillMaxWidth().weight(1f)
-        ) { page ->
-            val shown = if (page == 0) running else history
-            if (shown.isEmpty()) {
-                Column(
-                    Modifier.fillMaxWidth().padding(vertical = 58.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(
-                        if (page == 0) Icons.Outlined.Upload else Icons.Outlined.History,
-                        null,
-                        tint = MutedText.copy(alpha = 0.55f),
-                        modifier = Modifier.size(44.dp)
-                    )
-                    Text(
-                        if (page == 0) "没有正在进行的传输" else "还没有传输记录",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(top = 10.dp)
-                    )
-                    // 不再挂第二行解释：标题已经说清状态，
-                    // 「进度会在通知栏显示」「长按可管理」都是操作提示，属于噪声。
-                }
-            } else {
-                // 有内容时列表靠顶部显示，不垂直居中；行距紧凑。
-                LazyColumn(
-                    Modifier.fillMaxWidth().fillMaxHeight(),
-                    // 底部必须留出悬浮操作栏的高度：选择态会画一条 62dp 胶囊
-                    // （外加系统导航栏与 12dp 底距），列表滚到底时最后一张卡片
-                    // 否则会被它压住一半。这个值是动态的——三键导航比手势导航更高。
-                    contentPadding = PaddingValues(
-                        start = 20.dp, end = 20.dp, top = 6.dp,
-                        bottom = if (selecting) 6.dp + bottomBarClearance() else 6.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    itemsIndexed(shown, key = { _, it -> it.id }) { index, task ->
-                        TransferTaskCard(
-                            task = task,
-                            selected = task.id in selectedIds,
-                            selecting = selecting,
-                            onClick = {
-                                // 选择态：点一下切换勾选，不再打开记录；否则会边选边跳页。
-                                if (selecting) {
-                                    vm.toggleTransferSelected(task.id)
-                                } else if (task.status == TransferStatus.SUCCESS) {
-                                    // 已完成的记录（单文件 / 文件夹 / 多选）都按「打开产物」处理：
-                                    // 文件夹直接跳到目标目录，单文件直接打开。只有未完成 / 失败
-                                    // 的记录才进详情，让用户看逐文件状态和失败原因。
-                                    vm.openTransferTask(task)
-                                } else {
-                                    detailTask = task
-                                }
-                            },
-                            onLongPress = {
-                                // 长按进入选择态；已选择时再长按不做任何事，避免重复动作。
-                                if (!selecting) vm.toggleTransferSelected(task.id)
-                            },
-                            onInfo = {
-                                // 选择态下「详情」按钮改为打开这条的单条菜单：批量操作覆盖不到
-                                // 的项（重新下载 / 单项暂停 / 只看这一条的详情）都在那里，
-                                // 否则进入选择态后用户就没有入口做单条操作了。
-                                if (selecting) menuTask = task else detailTask = task
+        } else {
+            // 有内容时列表靠顶部显示，不垂直居中；行距紧凑。
+            LazyColumn(
+                Modifier.fillMaxWidth().fillMaxHeight(),
+                // 底部必须留出悬浮操作栏的高度：选择态会画一条 62dp 胶囊
+                // （外加系统导航栏与 12dp 底距），列表滚到底时最后一张卡片
+                // 否则会被它压住一半。这个值是动态的——三键导航比手势导航更高。
+                contentPadding = PaddingValues(
+                    start = 20.dp, end = 20.dp, top = 6.dp,
+                    bottom = if (selecting) 6.dp + bottomBarClearance() else 6.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                itemsIndexed(shown, key = { _, it -> it.id }) { index, task ->
+                    val expandable = task.children.isNotEmpty()
+                    TransferTaskCard(
+                        task = task,
+                        selected = task.id in selectedIds,
+                        selecting = selecting,
+                        expanded = expandable && task.id in expandedTasks,
+                        onClick = {
+                            // 选择态：点一下切换勾选，不再打开记录；否则会边选边跳页。
+                            if (selecting) {
+                                vm.toggleTransferSelected(task.id)
+                            } else if (expandable) {
+                                // 文件夹 / 多选任务：单击展开或收起，直接看每个子文件的下载情况。
+                                expandedTasks = if (task.id in expandedTasks) expandedTasks - task.id
+                                else expandedTasks + task.id
+                            } else if (task.status == TransferStatus.SUCCESS) {
+                                // 单文件完成记录：直接打开产物。
+                                vm.openTransferTask(task)
+                            } else {
+                                // 单文件未完成 / 失败 / 丢失：进详情看状态与失败原因。
+                                detailTask = task
                             }
-                        )
-                        // 记录之间留出间距：只靠卡片自身的圆角和边框，相邻两张看着仍然黏在一起。
-                        if (index != shown.lastIndex) Spacer(Modifier.height(8.dp))
-                    }
+                        },
+                        onLongPress = {
+                            // 长按进入选择态；已选择时再长按不做任何事，避免重复动作。
+                            if (!selecting) vm.toggleTransferSelected(task.id)
+                        },
+                        onInfo = {
+                            // 选择态下「详情」按钮改为打开这条的单条菜单：批量操作覆盖不到
+                            // 的项（重新下载 / 单项暂停 / 只看这一条的详情）都在那里，
+                            // 否则进入选择态后用户就没有入口做单条操作了。
+                            if (selecting) menuTask = task else detailTask = task
+                        },
+                        onRetryChild = { child -> vm.retryTransferChild(task, child) },
+                        onPauseChild = { child -> vm.pauseTransferChild(task, child) },
+                        onResumeChild = { child -> vm.resumeTransferChild(task, child) },
+                        onPromoteChild = { child -> vm.promoteTransferChild(task, child) }
+                    )
+                    // 记录之间留出间距：只靠卡片自身的圆角和边框，相邻两张看着仍然黏在一起。
+                    if (index != shown.lastIndex) Spacer(Modifier.height(8.dp))
                 }
             }
         }
@@ -450,12 +444,8 @@ fun TransferCenter(state: MyFileBoxState, vm: AppViewModel) {
             sourceEndpoint = endpointOf(detail.sourceCtx, detail.sourceNet),
             // 复制反馈在传输详情弹窗内部显示（顶部提示会被 AlertDialog 挡住）。
             onDismiss = { detailTask = null },
-            onRetryChild = { child -> vm.retryTransferChild(detail, child) },
-            onPauseChild = { child -> vm.pauseTransferChild(detail, child) },
-            onResumeChild = { child -> vm.resumeTransferChild(detail, child) },
-            onPromoteChild = { child -> vm.promoteTransferChild(detail, child) },
             onRetryAll = { vm.retryTransfer(detail); detailTask = null },
-            onOpen = { vm.openTransferTask(detail); detailTask = null }
+            onReveal = { vm.revealTransferTarget(detail); detailTask = null }
         )
     }
 }
@@ -474,15 +464,11 @@ private fun TransferDetailDialog(
     /** 点「来源 / 目标」整块复制之后的回调（弹窗内部用于显示「已复制」，默认空）。 */
     onCopied: () -> Unit = {},
     onDismiss: () -> Unit,
-    onRetryChild: (TransferChild) -> Unit,
-    onPauseChild: (TransferChild) -> Unit,
-    onResumeChild: (TransferChild) -> Unit,
-    onPromoteChild: (TransferChild) -> Unit,
     onRetryAll: () -> Unit,
-    onOpen: () -> Unit
+    /** 文件跳到目标所在目录、文件夹进入目标文件夹本身（详情里的「显示」按钮）。 */
+    onReveal: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
-    var showChildren by remember { mutableStateOf(false) }
     // 复制反馈留在弹窗内：AlertDialog 独立窗口，页面顶部提示条会被挡在弹窗下方。
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -591,54 +577,35 @@ private fun TransferDetailDialog(
                     )
                 }
 
-                if (task.children.isNotEmpty()) {
-                    val ok = task.children.count { it.status == TransferChildStatus.SUCCESS }
-                    val failed = task.children.count { it.status == TransferChildStatus.FAILED }
-                    val pausedN = task.children.count { it.status == TransferChildStatus.PAUSED }
-                    val foldLabel = buildString {
-                        append("文件明细（").append(ok).append('/').append(task.children.size).append(" 完成")
-                        if (failed > 0) append(META_SEP).append(failed).append(" 失败")
-                        if (pausedN > 0) append(META_SEP).append(pausedN).append(" 暂停")
-                        append("）")
-                    }
-                    FoldHeader(
-                        expanded = showChildren,
-                        label = foldLabel,
-                        onClick = { showChildren = !showChildren }
-                    )
-                    if (showChildren) {
-                        // 文件明细动辄几百上千条。这里原来是 Column + forEach：展开的一瞬间
-                        // 把所有子项一次组合完，文件夹任务越大卡得越久。改成定高的 LazyColumn，
-                        // 只组合可见的十几行；高度封顶后仍在外层弹窗里正常滚动。
-                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
-                            // 不挂 key：子项来自队列，理论上可能同名重复，重复 key 会让 Lazy 抛异常。
-                            // 这些行只是进度展示，按位置复用完全够用。
-                            items(task.children) { child ->
-                                TransferChildRow(
-                                    child, task.status,
-                                    onRetry = { onRetryChild(child) },
-                                    onPause = { onPauseChild(child) },
-                                    onResume = { onResumeChild(child) },
-                                    onPromote = { onPromoteChild(child) }
-                                )
-                            }
-                        }
-                    }
-                }
+                // 文件明细不再放进详情弹窗：卡片单击展开后已在列表里逐条显示进度与操作，
+                // 弹窗里再放一份既重复又要在小窗口里滚动，两处还容易状态不同步
+                // （用户 2026-12-21）。
             }
         },
         confirmButton = {
             // 三个动作都收进这一槽：M3 的 confirmButton 支持任意内容，
             // 但每个按钮必须与 dismissButton 同高，否则一排按钮高低参差
             // （用户 2026-12-17 说的「软件内应该统一样式」）。
-            Row {
+            // 同一槽里 pack 多个按钮时 M3 不会自动加间距，多个按钮会紧挨成一块
+            // （用户 2026-12-20 指出的「打开 / 关闭 挨得很近」）——这里显式给 8dp。
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if ((task.status == TransferStatus.FAILED || task.status == TransferStatus.PAUSED) &&
                     task.children.isEmpty()
                 ) {
                     DialogTextButton(text = "重试全部", onClick = onRetryAll)
                 }
-                if (task.status == TransferStatus.SUCCESS) {
-                    DialogTextButton(text = "打开", onClick = onOpen)
+                // 「显示」按钮统一口径（用户 2026-12-21）：
+                // - 文件：单击列表记录就会打开产物，详情里不再给「打开」，只保留跳到所在目录
+                //   的「显示」（完成 / 丢失时才给，丢失置灰）。
+                // - 文件夹：只要开始下载（非 QUEUED）就给「显示」进入文件夹看已下载的文件，
+                //   不必等全部完成；丢失时同样置灰，保留按钮让「为什么不能进」一眼可见。
+                val lost = task.status == TransferStatus.MISSING
+                if (transferIsFolderTask(task)) {
+                    if (task.status != TransferStatus.QUEUED) {
+                        DialogTextButton(text = "显示", enabled = !lost, onClick = onReveal)
+                    }
+                } else if (task.status == TransferStatus.SUCCESS || lost) {
+                    DialogTextButton(text = "显示", enabled = !lost, onClick = onReveal)
                 }
                 DialogTextButton(text = "关闭", onClick = onDismiss)
             }
@@ -688,26 +655,6 @@ private fun EndpointChip(
 }
 
 @Composable
-private fun FoldHeader(expanded: Boolean, label: String, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MutedText, modifier = Modifier.weight(1f))
-        Icon(
-            if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-            if (expanded) "收起" else "展开",
-            tint = MutedText,
-            modifier = Modifier.size(16.dp)
-        )
-    }
-}
-
-@Composable
 private fun TransferChildRow(
     child: TransferChild,
     taskStatus: TransferStatus,
@@ -716,7 +663,12 @@ private fun TransferChildRow(
     onResume: () -> Unit,
     onPromote: () -> Unit
 ) {
-    val (label, color, icon) = when (child.status) {
+    // 任务整体已暂停时，任何 RUNNING / QUEUED 的残留状态都按「已暂停」显示。
+    // 暂停会取消 worker，但状态落库与列表重组之间存在时序窗口；只靠写入侧守卫
+    // 仍可能在界面上闪出「等待中」。这里在读取侧再兜一层，保证「卡片显示已暂停」
+    // 与「明细显示已暂停」始终一致（用户 2026-12-21）。
+    val shownStatus = childStatusAfterReport(taskStatus, child.status, child.status)
+    val (label, color, icon) = when (shownStatus) {
         TransferChildStatus.SUCCESS -> Triple("完成", semanticColors().success, Icons.Outlined.CheckCircle)
         TransferChildStatus.FAILED -> Triple("失败", MaterialTheme.colorScheme.error, Icons.Outlined.ErrorOutline)
         TransferChildStatus.RUNNING -> Triple("传输中", MaterialTheme.colorScheme.primary, Icons.Outlined.Schedule)
@@ -729,8 +681,10 @@ private fun TransferChildRow(
     ) {
         Icon(icon, null, tint = color, modifier = Modifier.size(16.dp).padding(top = 1.dp))
         Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-            // 展示完整相对路径：长名字靠零宽空格换行，不再用省略号截掉。
-            Text(wrapLongPath(child.name), fontSize = 12.sp, lineHeight = 16.sp)
+            // 明细名只显示文件名本身：child.name 是「文件夹名/文件名」的相对路径，
+            // 卡片标题已经是那个文件夹，再显示第一层会让用户以为有两层同名文件夹
+            // （用户 2026-12-21）。重名文件带父目录前缀时保留，避免同名分不清。
+            Text(wrapLongPath(childDisplayName(child.name)), fontSize = 12.sp, lineHeight = 16.sp)
             val detail = buildString {
                 append(label)
                 if (child.sizeBytes > 0L) append(" · ${TransferNotifications.formatBytes(child.completedBytes)}/${TransferNotifications.formatBytes(child.sizeBytes)}")
@@ -740,21 +694,41 @@ private fun TransferChildRow(
                 wrapLongPath(detail),
                 fontSize = 11.sp,
                 lineHeight = 14.sp,
-                color = if (child.status == TransferChildStatus.FAILED) MaterialTheme.colorScheme.error else MutedText
+                color = if (shownStatus == TransferChildStatus.FAILED) MaterialTheme.colorScheme.error else MutedText
             )
+            // 子项进度条：每个文件的传输进度单独可见（参考用户给的示例图）。
+            // 只在传输中 / 已暂停且有已知大小时画，完成项留白，避免一整片进度条噪声。
+            if (child.sizeBytes > 0L &&
+                (shownStatus == TransferChildStatus.RUNNING || shownStatus == TransferChildStatus.PAUSED)
+            ) {
+                LinearProgressIndicator(
+                    progress = { (child.completedBytes.toFloat() / child.sizeBytes).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().padding(top = 3.dp).height(2.dp),
+                    color = color,
+                    trackColor = color.copy(alpha = 0.15f)
+                )
+            }
         }
-        // 单文件操作：仅下载任务、且任务仍在运行时才有意义（结束后的暂停/提前不可操作）。
-        if (taskStatus == TransferStatus.RUNNING) {
+        // 单文件操作：任务在运行或整体暂停时都要能操作明细。
+        // 此前只在 RUNNING 显示，暂停文件夹后右侧一片空白，必须先整体恢复才能动单个文件
+        // （用户 2026-12-21）——这与「逐文件控制」的初衷相悖。整体暂停时控制器已清理，
+        // 恢复会走单项重试的回退路径，仍然是有效的「恢复」。
+        if (taskStatus == TransferStatus.RUNNING || taskStatus == TransferStatus.PAUSED) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                when (child.status) {
+                when (shownStatus) {
                     TransferChildStatus.FAILED -> ChildActionButton("重试", MaterialTheme.colorScheme.error, onRetry)
-                    TransferChildStatus.RUNNING -> ChildActionButton("暂停", MaterialTheme.colorScheme.primary, onPause)
-                    TransferChildStatus.QUEUED -> {
+                    // 整体暂停时不再给「暂停 / 开始」（任务已停，这两个动作无意义），只留恢复。
+                    TransferChildStatus.RUNNING -> if (taskStatus == TransferStatus.RUNNING) {
+                        ChildActionButton("暂停", MaterialTheme.colorScheme.primary, onPause)
+                    } else Unit
+                    TransferChildStatus.QUEUED -> if (taskStatus == TransferStatus.RUNNING) {
                         ChildActionButton("暂停", MaterialTheme.colorScheme.primary, onPause)
                         ChildActionButton("开始", semanticColors().success, onPromote)
+                    } else {
+                        ChildActionButton("恢复", semanticColors().success, onResume)
                     }
                     TransferChildStatus.PAUSED -> ChildActionButton("恢复", semanticColors().success, onResume)
                     else -> Unit
@@ -767,12 +741,15 @@ private fun TransferChildRow(
 /** 子项操作按钮：统一高度与最小宽度，浅色底 + 语义色文字，避免多个 TextButton 挤成一片。 */
 @Composable
 private fun ChildActionButton(label: String, tint: Color, onClick: () -> Unit) {
+    // 自带淡色底板的小按钮：亮片盖在内容之上（pressOverlay），去系统矩形波纹。
+    val buttonInteraction = remember { MutableInteractionSource() }
     Box(
         Modifier
             .defaultMinSize(minWidth = 48.dp, minHeight = 30.dp)
             .clip(RoundedCornerShape(9.dp))
             .background(tint.copy(alpha = 0.12f))
-            .clickable(onClick = onClick)
+            .pressOverlay(buttonInteraction, radius = 9.dp)
+            .hapticClickable(interactionSource = buttonInteraction, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 5.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -957,10 +934,13 @@ private fun TransferActionMenu(
 
 @Composable
 private fun ActionItem(icon: ImageVector, label: String, desc: String, tint: Color = MaterialTheme.colorScheme.primary, onClick: () -> Unit) {
+    // 与「更多操作」面板条目同一口径：去系统矩形波纹，亮片按圆角自绘。
+    val actionInteraction = remember { MutableInteractionSource() }
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .pressFeedback(actionInteraction, radius = 12.dp)
+            .hapticClickable(interactionSource = actionInteraction, onClick = onClick)
             .padding(vertical = 10.dp, horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -977,34 +957,10 @@ private fun ActionItem(icon: ImageVector, label: String, desc: String, tint: Col
     }
 }
 
-@Composable
-private fun TransferTab(label: String, count: Int, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val bg = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent
-    val fg = if (selected) MaterialTheme.colorScheme.primary else MutedText
-    Row(
-        modifier
-            .clip(RoundedCornerShape(11.dp))
-            .background(bg)
-            .clickable(onClick = onClick)
-            .padding(vertical = 9.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = fg)
-        if (count > 0) {
-            Text(
-                " $count",
-                fontSize = 13.sp,
-                color = fg.copy(alpha = 0.7f),
-                modifier = Modifier.padding(start = 2.dp)
-            )
-        }
-    }
-}
-
 /**
  * 一条传输记录 / 进行中的任务。
- * 进行中与记录使用同一张卡片样式；暂停状态用橙色区分（非灰色取消色）。
+ * 所有任务使用同一张卡片样式；暂停状态用橙色区分（非灰色取消色）。
+ * 有子项的任务（文件夹 / 多选）单击展开，inline 显示每个文件的进度与操作。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -1014,7 +970,12 @@ private fun TransferTaskCard(
     onLongPress: () -> Unit,
     onInfo: () -> Unit,
     selected: Boolean = false,
-    selecting: Boolean = false
+    selecting: Boolean = false,
+    expanded: Boolean = false,
+    onRetryChild: (TransferChild) -> Unit = {},
+    onPauseChild: (TransferChild) -> Unit = {},
+    onResumeChild: (TransferChild) -> Unit = {},
+    onPromoteChild: (TransferChild) -> Unit = {}
 ) {
     val statusColor = when (task.status) {
         TransferStatus.QUEUED -> MutedText
@@ -1028,17 +989,28 @@ private fun TransferTaskCard(
         // 用户点开记录才能一眼看出这条的产物已经不在了。
         TransferStatus.MISSING -> MaterialTheme.colorScheme.error
     }
+    // 按压亮片：此前卡片只有 hapticCombinedClickable（indication=null），点下去完全没有
+    // 视觉反馈（用户 2026-12-21「点击没有触感」）。与文件行、宫格、网络卡片同一口径：
+    // 默认 pressFill（亮色主色 20% / 深色白 12%），形状跟随卡片圆角 16dp。
+    val cardInteraction = remember { MutableInteractionSource() }
     Surface(
         shape = RoundedCornerShape(16.dp),
         // 选中态用主色浅底 + 主色描边，未选中保持原中性底色：
         // 传输卡片本身已经有状态色（绿 / 橙 / 红），选中不能再用状态色，否则两种语义打架。
         color = if (selected)
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            selectedRowBackground()
         else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
         border = if (selected)
-            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+            BorderStroke(1.5.dp, selectedControlOutlineColor())
         else BorderStroke(1.dp, MutedText.copy(alpha = 0.18f)),
-        modifier = Modifier.fillMaxWidth().hapticCombinedClickable(onClick = onClick, onLongClick = onLongPress)
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .pressFeedback(cardInteraction, radius = 14.dp)
+            .hapticCombinedClickable(
+                interactionSource = cardInteraction,
+                onClick = onClick, onLongClick = onLongPress
+            )
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             // 列表卡片只留「多大、什么时候」，操作类型与来源 / 目标目录全部收进详情：
@@ -1061,18 +1033,24 @@ private fun TransferTaskCard(
             // 标题与信息行是同一个 Column 里紧贴的两行：不再各占一行加外边距，
             // 两者间距只由 Text 自身行高决定。
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(statusColor.copy(alpha = 0.12f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(transferIcon(task.mode), null, tint = statusColor, modifier = Modifier.size(16.dp))
+                // 外层 Box 只负责定位、不裁剪：选中对钩叠在右上角，若和状态图标一起
+                // 塞进 clip(CircleShape) 的圆里，圆的右下 1/4 会把对钩切掉一截
+                //（用户 2026-12-21「选择的圆形对钩图标显示不全」）。
+                // 与文件列表宫格同一套：内层圆只画状态图标，对钩独立叠在最外层。
+                Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .clip(CircleShape)
+                            .background(statusColor.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(transferIcon(task.mode), null, tint = statusColor, modifier = Modifier.size(16.dp))
+                    }
                     // 选择态一律显示空心圈（已选则实心勾），让「哪些能选」和「选了哪些」
                     // 在同一位置表达；不选时什么都不画，避免多一个视觉元素。
                     if (selecting) {
-                        Box(Modifier.matchParentSize(), contentAlignment = Alignment.BottomEnd) {
+                        Box(Modifier.matchParentSize(), contentAlignment = Alignment.TopEnd) {
                             if (selected) {
                                 SelectedCheck(modifier = Modifier.size(16.dp))
                             } else {
@@ -1102,6 +1080,15 @@ private fun TransferTaskCard(
                         color = MutedText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+                // 文件夹 / 多选有子项时给展开箭头，提示「单击可展开看逐文件进度」。
+                if (task.children.isNotEmpty()) {
+                    Icon(
+                        if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        if (expanded) "收起" else "展开",
+                        tint = MutedText,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
                 Text(
@@ -1167,6 +1154,49 @@ private fun TransferTaskCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 42.dp, top = 2.dp)
                 )
+            }
+
+            // 展开的子项列表：单击卡片展开后 inline 显示每个文件的下载情况。
+            // 内层定高 + 滚动：子项动辄几百上千，不能一次铺满把整页撑爆；
+            // 详情弹窗里已是同一套 TransferChildRow，两处进度与操作口径一致。
+            if (expanded && task.children.isNotEmpty()) {
+                val childrenOk = task.children.count { it.status == TransferChildStatus.SUCCESS }
+                val childrenFailed = task.children.count { it.status == TransferChildStatus.FAILED }
+                Text(
+                    buildString {
+                        append("文件明细（").append(childrenOk).append('/').append(task.children.size).append(" 完成")
+                        if (childrenFailed > 0) append(META_SEP).append(childrenFailed).append(" 失败")
+                        append("）")
+                    },
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MutedText,
+                    modifier = Modifier.padding(start = 42.dp, top = 8.dp, bottom = 2.dp)
+                )
+                // 用 Column + verticalScroll，不再嵌 LazyColumn：这里是外层 LazyColumn 的
+                // item（高度约束无界），内层 LazyColumn 在 heightIn(max=...) 下实测不展开
+                // ——用户 2026-12-21「传输页面也不能展开了」。普通 Column 在有界 max 高度下
+                // 测量正常，超出就在这块区域里滚动，与详情弹窗同一套口径。
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 300.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.5f))
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    task.children.forEach { child ->
+                        TransferChildRow(
+                            child, task.status,
+                            onRetry = { onRetryChild(child) },
+                            onPause = { onPauseChild(child) },
+                            onResume = { onResumeChild(child) },
+                            onPromote = { onPromoteChild(child) }
+                        )
+                    }
+                }
             }
         }
     }

@@ -1,0 +1,68 @@
+MyFileBox 第三方组件声明
+
+本应用以 MIT 协议开源（见项目仓库 LICENSE）。以下第三方组件随应用一起分发，
+各自遵循其许可协议。
+
+--------------------------------------------------------------------------------
+1. AndroidX / Jetpack Compose（Activity、Core、Lifecycle、Room、WorkManager 等）
+   许可：Apache License 2.0
+   版权：Copyright (C) The Android Open Source Project
+   项目：https://developer.android.com/jetpack
+   文本：Apache-2.0.txt
+
+2. Kotlin / kotlinx.coroutines
+   许可：Apache License 2.0
+   版权：Copyright (C) JetBrains s.r.o. and Kotlin contributors
+   项目：https://kotlinlang.org
+   文本：Apache-2.0.txt
+
+3. OkHttp / Okio
+   许可：Apache License 2.0
+   版权：Copyright (C) Square, Inc.
+   项目：https://square.github.io/okhttp
+   文本：Apache-2.0.txt
+
+4. SMBJ / asn-one（SMB2/SMB3 客户端）
+   许可：Apache License 2.0
+   版权：Copyright (C) 2016 Hierynomus
+   项目：https://github.com/hierynomus/smbj
+   文本：Apache-2.0.txt
+
+5. Apache Commons（compress / net / codec / io / lang3）
+   许可：Apache License 2.0
+   版权：Copyright (C) The Apache Software Foundation
+   项目：https://commons.apache.org
+   文本：Apache-2.0.txt
+
+6. zip4j
+   许可：Apache License 2.0
+   版权：Copyright (C) Srikanth Lingala
+   项目：https://github.com/zip4j/zip4j
+   文本：Apache-2.0.txt
+
+7. JSch（SFTP / SSH）
+   许可：BSD 3-Clause License
+   版权：Copyright (c) 2002-2015 Atsuhiko Yamanaka, JCraft, Inc.
+   项目：https://github.com/mwiede/jsch
+   文本：JSch-BSD.txt
+
+8. SLF4J
+   许可：MIT License
+   版权：Copyright (C) 2004-2022 QOS.ch Sarl (Switzerland)
+   项目：https://www.slf4j.org
+   文本：MIT.txt
+
+9. MBassador（事件总线）
+   许可：MIT License
+   版权：Copyright (c) 2012 Benjamin Diedrichsen
+   项目：https://github.com/bennidi/mbassador
+   文本：MIT.txt
+
+10. Bouncy Castle（bcprov-jdk18on）
+    许可：Bouncy Castle Licence（MIT 式）
+    版权：Copyright (c) 2000-2024 The Legion of the Bouncy Castle Inc.
+    项目：https://www.bouncycastle.org
+    文本：BouncyCastle.txt
+
+--------------------------------------------------------------------------------
+本声明随应用版本更新。若发现遗漏或归属错误，请通过项目仓库的 Issue 反馈。

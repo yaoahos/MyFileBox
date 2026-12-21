@@ -801,11 +801,18 @@ private fun FileDetailDialog(file: FileEntry, vm: AppViewModel, onDismiss: () ->
  */
 @Composable
 private fun DetailRow(label: String, value: String, onClick: (() -> Unit)? = null) {
+    val rowInteraction = remember { MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
             // 可复制行整行都是热区，不只是文字本身——长路径换行后也点得中。
-            .then(if (onClick != null) Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick) else Modifier)
+            .then(
+                if (onClick != null) Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .pressFeedback(rowInteraction, radius = 8.dp)
+                    .hapticClickable(interactionSource = rowInteraction, onClick = onClick)
+                else Modifier
+            )
             .padding(vertical = 5.dp)
     ) {
         Text(
@@ -905,11 +912,13 @@ private fun OpenWithDialog(
                     // 而系统列表里往往只有一个「文件」应用，点进去还要再绕一圈。
                     // 行样式与应用行一致，右侧同样有「始终」星标——用户不用再猜
                     // 「为什么这个能记住、那个不能」。
+                    val extractInteraction = remember { MutableInteractionSource() }
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable(onClick = onExtract)
+                            .pressFeedback(extractInteraction, radius = 12.dp)
+                            .hapticClickable(interactionSource = extractInteraction, onClick = onExtract)
                             .padding(vertical = 7.dp, horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {

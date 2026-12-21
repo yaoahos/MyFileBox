@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -619,10 +620,18 @@ private fun BackupRow(
     trailing: (@Composable () -> Unit)? = null,
     subtitleColor: Color = MutedText
 ) {
+    val rowInteraction = remember { MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
-            .then(if (onClick != null && enabled) Modifier.clickable(onClick = onClick) else Modifier)
+            .clip(RoundedCornerShape(12.dp))
+            .pressFeedback(rowInteraction, radius = 12.dp, enabled = onClick != null && enabled)
+            .then(
+                if (onClick != null && enabled) Modifier.hapticClickable(
+                    interactionSource = rowInteraction,
+                    onClick = onClick
+                ) else Modifier
+            )
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

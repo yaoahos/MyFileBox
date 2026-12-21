@@ -1000,15 +1000,8 @@ fun SelectionActionBar(
  */
 @Composable
 fun SelectionSelectAllButton(allSelected: Boolean, onClick: () -> Unit) {
-    val interaction = remember { MutableInteractionSource() }
-    IconButton(
-        onClick = onClick,
-        // 与 HeaderIcon 同口径：按压给淡片，不只靠几乎看不见的缩放。
-        modifier = Modifier
-            .size(40.dp)
-            .pressFeedback(interaction, radius = 20.dp, pressedScale = 0.94f),
-        interactionSource = interaction
-    ) {
+    // 单层反馈：M3 IconButton 自带 ripple，再叠 pressFeedback 会亮两层（用户 2026-12-21）。
+    RipplelessIconButton(onClick = onClick) {
         // **图标必须随状态变**，不能只改 contentDescription。
         //
         // 三种状态的语义：
@@ -1060,10 +1053,22 @@ fun SelectionMoreSheet(actions: List<SelectionAction>, onDismiss: () -> Unit, ti
                     action.danger -> MaterialTheme.colorScheme.error
                     else -> MaterialTheme.colorScheme.primary
                 }
+                // 整行可点：补按压亮片。此前只有 M3 默认矩形波纹，压在这块圆角区域上
+                // 四角露出直角，且亮片颜色与主色 20% 的全局口径不一致
+                //（用户 2026-12-21「点击没有触感，长按亮片颜色和形状也不一致」）。
+                // 用 hapticClickable 去掉系统波纹，亮片交给 pressFeedback 按圆角自绘。
+                val rowInteraction = remember { MutableInteractionSource() }
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .then(if (action.enabled) Modifier.clickable(onClick = action.onClick) else Modifier)
+                        .clip(RoundedCornerShape(10.dp))
+                        .pressFeedback(rowInteraction, radius = 10.dp, enabled = action.enabled)
+                        .then(
+                            if (action.enabled) Modifier.hapticClickable(
+                                interactionSource = rowInteraction,
+                                onClick = action.onClick
+                            ) else Modifier
+                        )
                         .padding(vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1157,26 +1162,14 @@ fun CircleBackButton(
     label: String = "返回",
     icon: ImageVector = Icons.AutoMirrored.Outlined.ArrowBack
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    Box(
-        Modifier
-            .size(40.dp)
-            // 返回按钮同口径：按压给圆形淡片（原先只有 0.92 缩放，几乎看不出）。
-            .pressFeedback(interaction, radius = 20.dp, pressedScale = 0.92f),
-        contentAlignment = Alignment.Center
-    ) {
-        IconButton(
-            onClick = onClick,
-            modifier = Modifier.size(40.dp),
-            interactionSource = interaction
-        ) {
-            Icon(
-                icon,
-                label,
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(22.dp)
-            )
-        }
+    // 单层反馈：返回按钮原先 Box 淡片叠 IconButton ripple 两层（用户 2026-12-21）。
+    RipplelessIconButton(onClick = onClick, pressedScale = 0.92f) {
+        Icon(
+            icon,
+            label,
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(22.dp)
+        )
     }
 }
 

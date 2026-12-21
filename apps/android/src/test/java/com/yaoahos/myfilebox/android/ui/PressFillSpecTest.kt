@@ -7,28 +7,35 @@ import org.junit.Test
 /**
  * 按压淡片的取值口径。
  *
- * 用户的要求是「参考 mypureplayer 的阴影和高亮还有按压反馈颜色」。
- * MyPurePlayer 的 `glassPressFill` 是：**亮色主题色 20%、深色白 12%**，
- * 并且注释里明确说过「10% 压在淡色卡上只差 2~3/255，按下去几乎看不出」。
+ * 参考 MyPurePlayer 的 `glassPressFill`，但用户 2026-12-21 要求「触感反馈淡一些，
+ * 选中时颜色深一些」：按压从 20%/12% 降为**亮色主色 15%、深色白 10%**，
+ * 让持久的选中态在视觉权重上压过瞬时按压。
  *
- * 这里把这两个数锁住，防止以后又被改回看不清的淡值。
+ * 这里把这两个数锁住：既防止改回看不清的旧值 0.06，也防止再次盖过选中态。
  */
 class PressFillSpecTest {
 
     @Test
-    fun `亮色主题下按压色是主色 20%`() {
-        assertEquals(0.20f, PRESS_FILL_ALPHA_LIGHT)
+    fun `亮色主题下按压色是主色 15%`() {
+        assertEquals(0.15f, PRESS_FILL_ALPHA_LIGHT)
     }
 
     @Test
-    fun `深色主题下按压色是白色 12%`() {
-        assertEquals(0.12f, PRESS_FILL_ALPHA_DARK)
+    fun `深色主题下按压色是白色 10%`() {
+        assertEquals(0.10f, PRESS_FILL_ALPHA_DARK)
     }
 
     @Test
     fun `亮色强度必须高于此前那个看不出变化的旧值`() {
         // 旧值 0.06 让用户完全看不出按下，这条断言防它被改回去。
         assertTrue(PRESS_FILL_ALPHA_LIGHT > 0.10f)
+    }
+
+    @Test
+    fun `选中态必须深于按压态（用户 12-21 要求反过来）`() {
+        // 持久的选中要压过瞬时的按压，否则用户会觉得「选中颜色很淡」。
+        assertTrue(SELECTED_ROW_ALPHA_LIGHT > PRESS_FILL_ALPHA_LIGHT)
+        assertTrue(SELECTED_ROW_ALPHA_DARK > PRESS_FILL_ALPHA_DARK)
     }
 }
 

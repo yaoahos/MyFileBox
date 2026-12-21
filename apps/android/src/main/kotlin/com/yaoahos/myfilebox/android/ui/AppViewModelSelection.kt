@@ -615,6 +615,28 @@ internal suspend fun AppViewModel.renewSynoSession(force: Boolean = false): Bool
         val saved = savedLogin()
         // 密码优先用保存的，其次用本次进程登录时缓存的（用户没勾记住密码时也能自动重连）。
         val password = saved.third.ifBlank { cachedPassword }
+        // 会话类错误（106/107/119/150）且没切网：当前端点显然可达（DSM 已经回了错误码），
+        // 先拿同一个端点换一次 SID。原实现无论什么情况都走完整 renew：
+        // QuickConnect 候选解析 / 直连探测要几秒，用户看到的就是「进文件夹偶发要加载一会」。
+        // 这一步只发一次登录请求，成功即返回；失败再回落到下面的完整通道修复。
+        val sessionError = dsm.lastErrorCode in setOf(106, 107, 119, 150)
+        if (!force && sessionError && !networkRecentlyChanged && password.isNotBlank()) {
+            val sameEndpoint = withContext(Dispatchers.IO) {
+                val login = runCatching { dsm.login(current, password) }.getOrNull()
+                if (login != null && login.success && !login.sid.isNullOrBlank()) {
+                    current.copy(
+                        sid = login.sid,
+                        synoToken = login.synoToken.orEmpty(),
+                        nas = "DSM 已连接"
+                    )
+                } else null
+            }
+            if (sameEndpoint != null) {
+                state = state.copy(session = sameEndpoint)
+                persist()
+                return true
+            }
+        }
         // 无密码可重登时：只更新 endpoint（SID 对同一 NAS 仍有效），不能完全不响应。
         if (password.isBlank()) {
             if (!force) return false

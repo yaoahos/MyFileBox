@@ -9,9 +9,12 @@ import com.yaoahos.myfilebox.core.displayLeaf
 
 import com.yaoahos.myfilebox.android.BuildConfig
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -23,6 +26,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -42,6 +48,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -58,6 +65,10 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material3.RadioButton
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.DarkMode
@@ -105,19 +116,23 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.window.Dialog
 import com.yaoahos.myfilebox.android.update.GitHubUpdater
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -1203,6 +1218,7 @@ private fun themeSubtitle(mode: ThemeMode): String = when (mode) {
 
 @Composable
 fun AboutScreen(vm: AppViewModel) {
+    var showLicenses by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         // 返回箭头固定（3.9.16），不随内容滚走。
         SubPageHeader("关于", { vm.closeScreen() }) { HeaderOverflow(vm, hideNavigation = true, showSettings = false) }
@@ -1243,6 +1259,44 @@ fun AboutScreen(vm: AppViewModel) {
         item { AboutSection("安全与隐私", "账号与连接信息加密保存在本机；文件直连 NAS / WebDAV / SMB / FTP，不上传第三方服务器。") }
         item { AboutSection("声明", "MyFileBox 为独立开发的第三方客户端，与相关品牌厂商均无关联。") }
         item {
+            SettingsSection("开源许可") {
+                Text(
+                    "MyFileBox 以 MIT 协议开源。使用、修改与分发须保留版权及许可声明；软件按「原样」提供，不作担保。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
+                )
+            }
+        }
+        item {
+            SettingsSection("第三方组件") {
+                Text(
+                    "AndroidX / Compose、Kotlin、OkHttp、SMBJ、Apache Commons、zip4j 采用 Apache-2.0；" +
+                        "JSch 采用 BSD 3-Clause；SLF4J、MBassador、Bouncy Castle 采用 MIT 式许可。详情查看完整许可。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .hapticClickable { showLicenses = true }
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("查看完整许可", fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Icon(
+                        Icons.Outlined.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+        item {
             SettingsSection("更新") {
                 // **整行可点**：开关行给了 onClick，点行任意位置都能切换。
                 // 早先只绑在 trailing 的 Switch 上，用户只能精确戳那个小开关，
@@ -1273,6 +1327,133 @@ fun AboutScreen(vm: AppViewModel) {
                 )
             }
         }
+        }
+    }
+    if (showLicenses) {
+        LicenseDialog(onDismiss = { showLicenses = false })
+    }
+}
+
+/**
+ * 开源许可全文弹窗。
+ *
+ * 许可文本放在 assets/licenses 下随安装包分发，这里只是读出来给用户看 ——
+ * 分发合规靠的是「包里确实带着这几份文本」，而不是页面上写一句组件名。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LicenseDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val docs = remember {
+        listOf(
+            "组件声明" to "licenses/THIRD-PARTY.txt",
+            "Apache-2.0" to "licenses/Apache-2.0.txt",
+            "MIT" to "licenses/MIT.txt",
+            "BSD 3-Clause" to "licenses/JSch-BSD.txt",
+            "Bouncy Castle" to "licenses/BouncyCastle.txt"
+        )
+    }
+    var texts by remember { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(context) {
+        texts = withContext(Dispatchers.IO) {
+            docs.map { (_, path) ->
+                runCatching {
+                    context.assets.open(path).bufferedReader().use { it.readText() }
+                }.getOrDefault("许可文本读取失败，请从项目仓库查看。")
+            }
+        }
+    }
+    // 参考 MySafePass：正文用 HorizontalPager 跟手左右翻页，标签只负责跳页。
+    // 自定义外壳替掉 M3 AlertDialog：后者标题/正文/按钮各有约 24dp 内边距，
+    // 许可弹窗只有标题 + 标签 + 正文 + 关闭，套上来上下空白过大。这里复用
+    // 全应用统一的弹窗底色与描边（dialogContainerColor / cardOutlineColor），留白自定。
+    val pagerState = rememberPagerState(pageCount = { docs.size })
+    // 标签行要跟着当前页自动滚动：否则右滑到被隐藏的标签时，标签仍停在左侧，
+    // 用户看不到自己已经切到哪一项（用户 2026-12-21：隐藏的标签不会滑出来）。
+    val tabScroll = rememberScrollState()
+    val tabBounds = remember { mutableMapOf<Int, Pair<Int, Int>>() }
+    LaunchedEffect(pagerState.currentPage) {
+        val (start, width) = tabBounds[pagerState.currentPage] ?: return@LaunchedEffect
+        val viewport = tabScroll.viewportSize
+        val target = when {
+            start < tabScroll.value -> start
+            start + width > tabScroll.value + viewport -> start + width - viewport
+            else -> null
+        }
+        if (target != null) tabScroll.animateScrollTo(target.coerceAtLeast(0))
+    }
+    // 点标签才淡入一次；拖拽翻页不改 fadeTick，避免快速滑动时正文反复空白。
+    var fadeTick by remember { mutableIntStateOf(0) }
+    val fade = remember { Animatable(1f) }
+    LaunchedEffect(fadeTick) {
+        if (fadeTick > 0) {
+            fade.snapTo(0f)
+            fade.animateTo(1f, tween(durationMillis = 160))
+        }
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier
+                .widthIn(max = 560.dp)
+                .background(dialogContainerColor(), RoundedCornerShape(20.dp))
+                .border(1.dp, cardOutlineColor(), RoundedCornerShape(20.dp))
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            Text("开源许可", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            // 标签行可横向滚动：字号放大后 5 个标签仍不会被裁掉。
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(tabScroll).padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                docs.forEachIndexed { i, (label, _) ->
+                    val on = i == pagerState.currentPage
+                    Text(
+                        label,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        color = if (on) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .background(
+                                if (on) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .hapticClickable {
+                                scope.launch { pagerState.scrollToPage(i) }
+                                fadeTick++
+                            }
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                            .onGloballyPositioned { coords ->
+                                tabBounds[i] = coords.positionInParent().x.toInt() to coords.size.width
+                            }
+                    )
+                }
+            }
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .alpha(fade.value)
+            ) { page ->
+                Text(
+                    texts.getOrElse(page) { "正在读取…" },
+                    fontSize = 11.sp,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 16.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                DialogTextButton(text = "关闭", onClick = onDismiss)
+            }
         }
     }
 }
