@@ -79,6 +79,17 @@ class ConfigBackupPayloadTest {
     }
 
     @Test
+    fun `分类展开状态随视图偏好一起备份且保持布尔类型`() {
+        val data = payloadOf(sample + mapOf("category_expanded" to true)).getJSONObject("data")
+        val category = data.getJSONObject("category")
+        // 与排序 / 展示样式同属分类分区，恢复时不能被当成整数写回。
+        assertTrue("category_expanded 应导出", category.getBoolean("category_expanded"))
+        assertTrue("应为布尔而非整数", category.opt("category_expanded") is Boolean)
+        // 没有该键的旧配置不应凭空补一个默认值。
+        assertFalse(payloadOf(sample).getJSONObject("data").getJSONObject("category").has("category_expanded"))
+    }
+
+    @Test
     fun `集合类型导出为数组`() {
         val local = payloadOf(sample).getJSONObject("data").getJSONObject("local")
         val hidden = local.getJSONArray("hidden_modules")

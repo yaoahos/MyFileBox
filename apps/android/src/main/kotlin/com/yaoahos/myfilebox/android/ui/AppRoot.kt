@@ -379,13 +379,14 @@ fun MyFileBoxApp(viewModel: AppViewModel) {
                 // 切换底栏时只有选中态瞬时更新，这一整块区域始终原地不动；
                 // 进出非首页页面用极短的淡入淡出，避免底部出现空白闪一下。
                 //
-                // 时长用 FadeIn/FadeOut（180/150）而不是 Feedback（120）：
-                // 底栏显隐属于「状态入场/出场」，与顶部浮层同一语义。120ms 太快，
-                // 页面转场是 300ms，底栏在三分之一个转场里就消失，看起来像被切掉一块。
+                // 底栏随页面显隐用专用档位（240/180）：与 300ms 页面转场同长略短，
+                // 底栏在转场接近尾声时才消失/出现，不再中途被切掉一块。
+                // 不复用 FadeIn/FadeOut（180/150）——那两个是顶部浮层、侧栏的时基，
+                // 改它们会连带影响那些与本处无关的组件。
                 AnimatedVisibility(
                     visible = isHomePageKey(pageKey),
-                    enter = fadeIn(MotionTokens.FadeIn),
-                    exit = fadeOut(MotionTokens.FadeOut),
+                    enter = fadeIn(MotionTokens.BottomBarFadeIn),
+                    exit = fadeOut(MotionTokens.BottomBarFadeOut),
                     modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 ) {
                     FixedBottomBar(state, viewModel, state.tab)

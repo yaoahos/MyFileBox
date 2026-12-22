@@ -149,7 +149,10 @@ internal fun AppViewModel.goHome(ctx: FileContext) {
 
 
 internal fun AppViewModel.toggleCategoryExpanded() {
-        state = state.copy(categoryExpanded = !state.categoryExpanded)
+        // 与排序 / 展示样式同口径：展开状态属于视图偏好，随 prefs 落盘，
+        // 进程重建后仍保持用户上次的选择。
+        state = state.copy(prefs = state.prefs.copy(categoryExpanded = !state.prefs.categoryExpanded))
+        persist()
     }
 
 

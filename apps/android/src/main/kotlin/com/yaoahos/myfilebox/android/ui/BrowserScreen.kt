@@ -591,8 +591,7 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                         )
                         else -> EmptyState(
                             icon = Icons.Outlined.Folder,
-                            title = "这个文件夹是空的",
-                            message = "这里还没有任何文件"
+                            title = "这个文件夹是空的"
                         )
                     }
                 } else if (vm.viewModeFor(browser.ctx) == "grid") {

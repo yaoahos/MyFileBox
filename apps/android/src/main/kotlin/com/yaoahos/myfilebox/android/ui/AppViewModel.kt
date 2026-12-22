@@ -403,11 +403,6 @@ data class MyFileBoxState(
     val photos: List<FileEntry> = emptyList(),
     val localFolders: List<FolderCard> = emptyList(),
     val categoryCounts: Map<FileKind, Int> = emptyMap(),
-    /**
-     * 首页「展开分类」是视图样式的一部分：切到别的页面再回来应保持展开，
-     * 只有冷启动（进程重建、state 重新初始化）才回到默认收起。
-     */
-    val categoryExpanded: Boolean = false,
     /** 「最近」：媒体库快路径 + 全盘遍历合并，并已按 RecentPolicy 过滤。 */
     val recentFiles: List<FileEntry> = emptyList(),
     /** 「最近」里是否隐藏备份副本（.bak/.orig/~ 等），默认隐藏。 */

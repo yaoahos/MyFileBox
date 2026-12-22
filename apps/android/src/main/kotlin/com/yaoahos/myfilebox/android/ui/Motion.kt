@@ -32,8 +32,11 @@ object MotionTokens {
     const val STATE_EXIT_MS = 150
     /** 页面级：页面转场、模态抽屉入场。 */
     const val PAGE_MS = 300
-    /** 底栏切换：平级入口，比页面转场更短。 */
-    const val TAB_MS = 180
+    /**
+     * 底栏切换：平级入口，比页面转场（300ms）略快，但不再短到一闪而过。
+     * 180ms 体感偏「傻快」，改用与模态出场同档的 240ms，依然保持层级区分。
+     */
+    const val TAB_MS = 240
     /** 模态抽屉出场：略快于入场，关闭更利落。 */
     const val MODAL_EXIT_MS = 240
 
@@ -45,8 +48,18 @@ object MotionTokens {
     val FadeIn: FiniteAnimationSpec<Float> = tween(STATE_ENTER_MS, easing = Easing)
     /** 浮层淡出。 */
     val FadeOut: FiniteAnimationSpec<Float> = tween(STATE_EXIT_MS, easing = Easing)
-    /** 选中色过渡。 */
-    val ColorShift: FiniteAnimationSpec<Color> = tween(STATE_ENTER_MS, easing = Easing)
+    /**
+     * 底栏随页面显隐：与页面转场（300ms）同长略短，入场 240ms、出场 180ms。
+     * 原先复用 FadeIn/FadeOut（180/150ms），首页 ↔ 设置时底栏在转场过半前就消失，
+     * 观感像被切掉一块。不能改全局 FadeIn/FadeOut——顶部浮层、侧栏、回收站都复用它们。
+     */
+    val BottomBarFadeIn: FiniteAnimationSpec<Float> = tween(TAB_MS, easing = Easing)
+    val BottomBarFadeOut: FiniteAnimationSpec<Float> = tween(STATE_ENTER_MS, easing = Easing)
+    /**
+     * 选中色过渡：全软件仅底栏选中态使用，与底栏位移 [TAB_MS] 同拍。
+     * 原先 180ms 会让图标先亮、画面后到，形成「状态与画面不同步」的割裂。
+     */
+    val ColorShift: FiniteAnimationSpec<Color> = tween(TAB_MS, easing = Easing)
     /** 模态抽屉横向入场。 */
     val ModalSlideIn: FiniteAnimationSpec<IntOffset> = tween(PAGE_MS, easing = Easing)
     /** 模态抽屉横向出场。 */

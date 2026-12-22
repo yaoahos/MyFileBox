@@ -791,8 +791,8 @@ fun LazyListScope.recentGroupsItems(
 
 @Composable
 private fun CategoryCard(state: MyFileBoxState, vm: AppViewModel) {
-    // 展开状态放在 ViewModel：切到别的页面再回来保持样式，冷启动才重置。
-    val expanded = state.categoryExpanded
+    // 展开状态与排序 / 展示样式一样放在 prefs：跟设置一起持久化，进程重建后保持。
+    val expanded = state.prefs.categoryExpanded
     // 分类排序（清单 4）：按设置里拖出来的顺序展示，默认原顺序。
     val ordered = remember(state.prefs.categoryOrder) {
         val order = state.prefs.categoryOrder

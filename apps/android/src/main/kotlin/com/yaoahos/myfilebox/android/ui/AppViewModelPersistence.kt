@@ -177,6 +177,7 @@ internal fun AppViewModel.loadPrefs(): AppPrefs {
             cacheKeepDays = prefsStore.getInt("cache_keep_days", 7),
             categoryOrder = prefsStore.getString("category_order", null)
                 ?.split(",")?.filter { it.isNotBlank() }.orEmpty(),
+            categoryExpanded = prefsStore.getBoolean("category_expanded", false),
             openDefaults = runCatching {
                 val raw = prefsStore.getString("open_defaults", null) ?: return@runCatching emptyMap()
                 val json = JSONObject(raw)
@@ -544,6 +545,7 @@ private fun AppViewModel.writePrefsSnapshot(
             .putInt("recycle_days", prefs.recycleDays)
             .putInt("cache_keep_days", prefs.cacheKeepDays)
             .putString("category_order", prefs.categoryOrder.joinToString(","))
+            .putBoolean("category_expanded", prefs.categoryExpanded)
             .putString("open_defaults", JSONObject().apply {
                 prefs.openDefaults.forEach { (key, value) -> put(key, value) }
             }.toString())

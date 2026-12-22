@@ -13,7 +13,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -1389,7 +1388,7 @@ private fun LicenseDialog(onDismiss: () -> Unit) {
     LaunchedEffect(fadeTick) {
         if (fadeTick > 0) {
             fade.snapTo(0f)
-            fade.animateTo(1f, tween(durationMillis = 160))
+            fade.animateTo(1f, MotionTokens.FadeIn)
         }
     }
     Dialog(onDismissRequest = onDismiss) {

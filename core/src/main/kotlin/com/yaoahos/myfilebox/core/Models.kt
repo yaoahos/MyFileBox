@@ -124,6 +124,11 @@ data class AppPrefs(
     /** 本地文件 8 个分类的展示顺序（清单 4）：分类名列表，空 = 默认顺序。 */
     val categoryOrder: List<String> = emptyList(),
     /**
+     * 首页分类卡片是否展开。与排序、展示样式一样属于视图偏好：
+     * 切页、切底栏、进程重建后都要保持，只有用户主动收起才变回默认。
+     */
+    val categoryExpanded: Boolean = false,
+    /**
      * 「始终用某个应用打开」的记忆：key = audio / video / image / 具体 mime，value = 包名。
      * 空 = 每次都弹「打开方式」让用户选。
      */
