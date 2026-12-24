@@ -231,7 +231,7 @@ internal fun SynoHome(state: MyFileBoxState, vm: AppViewModel, onVolume: () -> U
                         item {
                             SectionTitle("文件夹", trailing = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    HomeSortButton(vm, "syno")
+                                    HomeSortButton(state, vm, "syno")
                                     SectionViewToggle(state, vm, "synoShares")
                                 }
                             })
@@ -255,7 +255,7 @@ internal fun SynoHome(state: MyFileBoxState, vm: AppViewModel, onVolume: () -> U
                                     "群晖上没有共享文件夹",
                                     "可在群晖「控制面板 › 共享文件夹」中创建"
                                 )
-                            } else if (vm.viewMode(TabKey.SYNO) == "grid") {
+                            } else if (viewModeOfState(state, TabKey.SYNO, null) == "grid") {
                                 FolderGrid(shareCards, onClick = openShare, showCount = false)
                             } else {
                                 FolderList(shareCards, onClick = openShare, showCount = false)

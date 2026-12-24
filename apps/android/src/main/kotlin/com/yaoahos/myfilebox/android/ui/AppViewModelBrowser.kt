@@ -199,7 +199,10 @@ internal fun AppViewModel.refreshLocal(pullToken: Int? = null) {
                 // 用户看到的就是「收藏一个文件夹后，过一会全盘扫描结束，所有文件夹都像
                 // 被收藏了」。必须与 reloadBrowserItems / refreshBrowser 同一口径，按收藏集重算。
                 if (browser != null && browser.favorites && browser.ctx == FileContext.LOCAL) {
-                    val fresh = sortFiles(favoriteFiles(FileContext.LOCAL), tabKey = "local")
+                    val fresh = sortFiles(
+                        favoriteFiles(FileContext.LOCAL), tabKey = "local",
+                        levelKey = virtualLevelKeyOf("local", "favorites")
+                    )
                     val current = state.browser
                     if (current != null && current.favorites && current.ctx == FileContext.LOCAL) {
                         state = state.copy(browser = current.copy(items = fresh))
@@ -207,7 +210,10 @@ internal fun AppViewModel.refreshLocal(pullToken: Int? = null) {
                 } else if (browser != null && category != null) {
                     val fresh = filesForLocalCategory(category, snapshot)
                     if (fresh != null) {
-                        val ordered = if (category == "最近") fresh else sortFiles(fresh, tabKey = "local")
+                        val ordered = if (category == "最近") fresh else sortFiles(
+                            fresh, tabKey = "local",
+                            levelKey = virtualLevelKeyOf("local", "category:$category")
+                        )
                         state = state.copy(browser = browser.copy(items = ordered))
                     }
                 } else if (browser != null && browser.ctx == FileContext.LOCAL) {
@@ -222,7 +228,14 @@ internal fun AppViewModel.refreshLocal(pullToken: Int? = null) {
                     if (current != null && current.ctx == FileContext.LOCAL &&
                         current.location == browser.location
                     ) {
-                        state = state.copy(browser = current.copy(items = sortFiles(fresh, tabKey = "local")))
+                        state = state.copy(
+                            browser = current.copy(
+                                items = sortFiles(
+                                    fresh, tabKey = "local",
+                                    levelKey = levelKeyOf(FileContext.LOCAL, current.location)
+                                )
+                            )
+                        )
                     }
                 }
             } finally {
@@ -268,7 +281,10 @@ internal fun AppViewModel.homeDerived(): HomeDerived {
                 folders = sortedFolders(s.localFolders).filter {
                     itemMatchesFilter(it.name, true, s.homeNameFilter, s.homeExtensionFilter)
                 },
-                rootItems = sortFiles(rootFiles, tabKey = "local").filter {
+                rootItems = sortFiles(
+                    rootFiles, tabKey = "local",
+                    levelKey = virtualLevelKeyOf("local", "home")
+                ).filter {
                     itemMatchesFilter(it.name, it.kind == FileKind.FOLDER, s.homeNameFilter, s.homeExtensionFilter)
                 },
                 byKind = s.localFiles.groupBy { it.kind },
@@ -397,7 +413,10 @@ internal fun AppViewModel.filesForLocalCategory(category: String, snapshot: com.
 internal fun AppViewModel.openLocalCategory(title: String, items: List<FileEntry>, groupByDate: Boolean = false) {
         // 「最近」是时间流：一律按修改时间倒序，不受其它分类的排序偏好影响。
         // 之前按 sortFiles() 走，列表头会显示「名称 · 升序」，日期分组里的顺序也就乱了。
-        val sorted = if (title == "最近") items.sortedByDescending { it.modified } else sortFiles(items, tabKey = "local")
+        val sorted = if (title == "最近") items.sortedByDescending { it.modified } else sortFiles(
+            items, tabKey = "local",
+            levelKey = virtualLevelKeyOf("local", "category:$title")
+        )
         state = state.copy(
             browser = BrowserState(
                 title, "$MODULE_LABEL_LOCAL / $title", FileContext.LOCAL, sorted,
@@ -647,7 +666,10 @@ internal fun AppViewModel.openShare(share: ShareFolder) {
                     ctx = FileContext.SYNO,
                     // 此刻 state.browser 还是首页，currentSortTab() 会算成 local。
                     // 显式指定 syno，根目录才用群晖自己的排序偏好（见 sortFiles 的 tabKey 注释）。
-                    items = sortFiles(items, tabKey = "syno"),
+                    items = sortFiles(
+                        items, tabKey = "syno",
+                        levelKey = levelKeyOf(FileContext.SYNO, path, server = state.session?.server.orEmpty())
+                    ),
                     location = path
                 )
             )
@@ -694,7 +716,10 @@ internal fun AppViewModel.openConnection(connection: NetworkConnection) {
                     path = "$MODULE_LABEL_NET / ${connection.name}",
                     ctx = FileContext.NET,
                     // 同群晖根目录：此刻 state.browser 还是首页，显式指定 net 否则用 local 排序。
-                    items = sortFiles(items, tabKey = "net"),
+                    items = sortFiles(
+                        items, tabKey = "net",
+                        levelKey = levelKeyOf(FileContext.NET, connection.path, netId = connection.id)
+                    ),
                     netId = connection.id,
                     location = connection.path
                 )
@@ -996,7 +1021,7 @@ internal fun AppViewModel.pushBrowser(next: BrowserState, stackOverride: List<Br
             // 字段自然跟着页面回来。所以这里只需保证「新页干净」，
             // 不必再去清全局字段——那正是把首页筛选一起清掉的旧做法。
             browser = next.copy(
-                grid = viewMode(tab) == "grid",
+                grid = viewModeForBrowser(next, tab) == "grid",
                 nameFilter = "",
                 extensionFilter = ""
             ),
@@ -1082,18 +1107,17 @@ internal fun AppViewModel.pathAncestorPages(ctx: FileContext, netId: String?, lo
         FileContext.SYNO -> TabKey.SYNO
         FileContext.NET -> TabKey.NET
     }
-    val grid = viewMode(tab) == "grid"
     val moduleLabel = moduleLabelOf(ctx)
     return levels.mapIndexed { index, level ->
-        BrowserState(
+        val candidate = BrowserState(
             title = level.name,
             path = (listOf(moduleLabel) + levels.take(index + 1).map { it.name }).joinToString(" / "),
             ctx = ctx,
             items = emptyList(),
-            grid = grid,
             netId = netId,
             location = level.path
         )
+        candidate.copy(grid = viewModeForBrowser(candidate, tab) == "grid")
     }
 }
 
@@ -1124,7 +1148,7 @@ internal fun AppViewModel.backFromBrowser() {
                 FileContext.NET -> TabKey.NET
             }
             state = state.copy(
-                browser = previous.copy(grid = viewMode(tab) == "grid"),
+                browser = previous.copy(grid = viewModeForBrowser(previous, tab) == "grid"),
                 browserStack = state.browserStack.dropLast(1),
                 selected = emptySet(), selectionActive = false,
                 // 回到上一页 = 换了一个位置，上一页的筛选词不能跟过来。
@@ -1169,7 +1193,7 @@ internal fun AppViewModel.jumpToCrumb(index: Int) {
             FileContext.NET -> TabKey.NET
         }
         state = state.copy(
-            browser = target.copy(grid = viewMode(tab) == "grid"),
+            browser = target.copy(grid = viewModeForBrowser(target, tab) == "grid"),
             browserStack = trail.take(index),
             selected = emptySet(), selectionActive = false,
             // 面包屑跳层同样是换位置，筛选条件不能跨层沿用。
@@ -1546,20 +1570,6 @@ internal fun AppViewModel.isLocalTaskCancellable(): Boolean = localTaskJob != nu
      * 只作为历史数据的兜底（老版本只有全局值时仍能读出一次），
      * 任何时候都不再被写入。
      */
-internal fun AppViewModel.setSort(key: String, dir: String, tabKey: String = "local") {
-        // 全局值保持原样：它是三端首次安装时的兜底，不是「最后操作的那一端」。
-        val next = state.prefs.copy(tabSorts = tabSortsAfterPick(state.prefs.tabSorts, key, dir, tabKey))
-        // 重排当前页时必须用**这一端的**排序偏好，不能落到 currentSortTab() 推断：
-        // 首页 / 根目录那一刻 browser 可能还是上一个端。
-        val browser = state.browser
-        state = state.copy(
-            prefs = next,
-            browser = browser?.copy(items = sortFiles(browser.items, key, dir))
-        )
-        persist()
-    }
-
-
     /**
  * 把页面上下文映射成排序用的 tabKey。
  *
@@ -1589,10 +1599,12 @@ internal fun tabSortsAfterPick(
 ): Map<String, String> = current + ("${tabKey}_key" to key) + ("${tabKey}_dir" to dir)
 
 
-/** 当前 Tab 的排序 key / dir：优先取 tabSorts，没有则回退到全局 sortKey/sortDir。 */
-internal fun AppViewModel.sortKeyFor(tabKey: String): String = sortKeyForTab(state.prefs.tabSorts, state.prefs.sortKey, tabKey)
+/** 当前 Tab 的排序 key / dir：逐层模式下优先取本层覆盖，否则取 tabSorts / 全局兜底。 */
+internal fun AppViewModel.sortKeyFor(tabKey: String): String =
+    sortKeyOfState(state, tabKey, state.browser)
 
-internal fun AppViewModel.sortDirFor(tabKey: String): String = sortDirForTab(state.prefs.tabSorts, state.prefs.sortDir, tabKey)
+internal fun AppViewModel.sortDirFor(tabKey: String): String =
+    sortDirOfState(state, tabKey, state.browser)
 
 /**
  * 按底栏取排序偏好：该栏设过就用它自己的，没设过才回退全局。
@@ -1607,40 +1619,278 @@ internal fun sortDirForTab(tabSorts: Map<String, String>, globalDir: String, tab
     tabSorts["${tabKey}_dir"] ?: globalDir
 
 
-internal fun AppViewModel.viewMode(tab: TabKey): String = state.prefs.tabViews[tab.name.lowercase()] ?: "grid"
+// ---------------------------------------------------------------- 逐层排列与排序
+
+/**
+ * 生成一个目录的层级键。
+ *
+ * 群晖键带服务器地址、网络键带 netId，避免换了 NAS / 连接后命中旧目录的设置；
+ * 三端一律取 [location]（真实绝对位置），**不能用 `BrowserState.path`**——后者是
+ * 面包屑显示文本（如「内部存储 / DCIM」），普通进入与从收藏跳转算出的文本并不相同。
+ * 路径统一去掉末尾斜杠，根目录用 "/"，保证「进入目录」与「返回后重进」算出的键一致。
+ */
+internal fun levelKeyOf(
+    ctx: FileContext,
+    location: String,
+    netId: String? = null,
+    server: String = ""
+): String? {
+    val loc = location.trimEnd('/')
+    return when (ctx) {
+        FileContext.LOCAL -> if (loc.isBlank()) null else "local:$loc"
+        FileContext.SYNO -> "syno:${server.trimEnd('/')}:${loc.ifBlank { "/" }}"
+        FileContext.NET -> "net:${netId.orEmpty()}:${loc.ifBlank { "/" }}"
+    }
+}
+
+/** 当前页面是否是一个「真实目录层级」（收藏 / 分类 / 最近 / 搜索结果不是）。 */
+internal fun BrowserState.isRealDirectoryLevel(): Boolean =
+    !favorites && localCategory == null && !groupByDate && !fromSearchResult
+
+/** 页面切换时该用哪个底栏取排序/排列偏好。 */
+internal fun tabKeyOf(ctx: FileContext): String = when (ctx) {
+    FileContext.LOCAL -> "local"
+    FileContext.SYNO -> "syno"
+    FileContext.NET -> "net"
+}
+
+internal fun tabOf(ctx: FileContext): TabKey = when (ctx) {
+    FileContext.LOCAL -> TabKey.LOCAL
+    FileContext.SYNO -> TabKey.SYNO
+    FileContext.NET -> TabKey.NET
+}
+
+/** 冻结基准键：关闭逐层时把三端当时偏好固化在这里，避免后续首页/分类改动波及目录。 */
+internal fun baseLevelKeyOf(tabKey: String): String = "base:$tabKey"
+
+/** 首页 / 分类 / 收藏 / 最近 / 回收站等虚拟页的键；前缀 virtual: 与真实目录键隔离。 */
+internal fun virtualLevelKeyOf(tabKey: String, page: String): String = "virtual:$tabKey:$page"
+
+internal fun tabKeyOfState(s: MyFileBoxState): String = s.tab.name.lowercase()
+
+/**
+ * 由一份状态快照算层级键。
+ *
+ * 页面转场时退出页拿到的是进入时的状态快照，而 [AppViewModel] 的 state 已经是新页。
+ * 排序/排列若走 `vm.*` 读取实时 state，退出页会在转场帧里被新目录的逐层偏好重排
+ * （列表跳顶、宫格↔列表突变），表现为「关闭逐层后页面转场有问题」。
+ * 因此 UI 只读偏好一律走下面三个 `*OfState` 纯函数，以本页快照为准。
+ *
+ * 关闭「应用到所有层级」后，**首页与分类/收藏/最近等虚拟页也各有独立层级键**：
+ * 它们改动时只写自己的键，不再写进三端共享的 tabSorts/tabViews，因此不会串到目录。
+ */
+internal fun levelKeyOfState(s: MyFileBoxState, browser: BrowserState?): String {
+    if (browser == null) return virtualLevelKeyOf(tabKeyOfState(s), "home")
+    val tabKey = tabKeyOf(browser.ctx)
+    if (browser.isRealDirectoryLevel()) {
+        return levelKeyOf(
+            ctx = browser.ctx,
+            location = browser.location,
+            netId = browser.netId,
+            server = s.session?.server.orEmpty()
+        ) ?: virtualLevelKeyOf(tabKey, "home")
+    }
+    val page = when {
+        browser.favorites -> "favorites"
+        browser.localCategory != null -> "category:${browser.localCategory}"
+        browser.groupByDate -> "recent"
+        browser.fromSearchResult -> "search"
+        else -> "home"
+    }
+    return virtualLevelKeyOf(tabKey, page)
+}
+
+internal fun sortKeyOfState(s: MyFileBoxState, tabKey: String, browser: BrowserState?): String =
+    effectiveSortKey(s.prefs, tabKey, levelKeyOfState(s, browser))
+
+internal fun sortDirOfState(s: MyFileBoxState, tabKey: String, browser: BrowserState?): String =
+    effectiveSortDir(s.prefs, tabKey, levelKeyOfState(s, browser))
+
+internal fun viewModeOfState(s: MyFileBoxState, tab: TabKey, browser: BrowserState?): String =
+    effectiveViewMode(s.prefs, tab, levelKeyOfState(s, browser))
+
+/** 当前浏览页对应的层级键（首页与虚拟页亦各有独立键）。 */
+internal fun AppViewModel.currentLevelKey(): String = levelKeyOfState(state, state.browser)
+
+/** 目标浏览页对应的层级键（pushBrowser 之前 state.browser 仍是上一页时用）。 */
+internal fun AppViewModel.levelKeyFor(browser: BrowserState): String = levelKeyOfState(state, browser)
+
+/**
+ * 逐层生效的排序 / 排列。
+ *
+ * [layoutAllLevels] 开启时（默认）完全忽略 [levelLayouts]，行为与原版一致；
+ * 关闭时回退顺序为「本层覆盖 → 关闭瞬间的冻结基准 base:* → 三端偏好」，
+ * 冻结基准保证之后首页/分类的改动不会沿着回退链渗进未单独改过的目录。
+ */
+internal fun effectiveSortKey(
+    prefs: com.yaoahos.myfilebox.core.AppPrefs,
+    tabKey: String,
+    levelKey: String
+): String = if (!prefs.layoutAllLevels)
+    prefs.levelLayouts[levelKey]?.sortKey
+        ?: prefs.levelLayouts[baseLevelKeyOf(tabKey)]?.sortKey
+        ?: sortKeyForTab(prefs.tabSorts, prefs.sortKey, tabKey)
+else sortKeyForTab(prefs.tabSorts, prefs.sortKey, tabKey)
+
+internal fun effectiveSortDir(
+    prefs: com.yaoahos.myfilebox.core.AppPrefs,
+    tabKey: String,
+    levelKey: String
+): String = if (!prefs.layoutAllLevels)
+    prefs.levelLayouts[levelKey]?.sortDir
+        ?: prefs.levelLayouts[baseLevelKeyOf(tabKey)]?.sortDir
+        ?: sortDirForTab(prefs.tabSorts, prefs.sortDir, tabKey)
+else sortDirForTab(prefs.tabSorts, prefs.sortDir, tabKey)
+
+internal fun effectiveViewMode(
+    prefs: com.yaoahos.myfilebox.core.AppPrefs,
+    tab: TabKey,
+    levelKey: String
+): String = if (!prefs.layoutAllLevels)
+    prefs.levelLayouts[levelKey]?.viewMode
+        ?: prefs.levelLayouts[baseLevelKeyOf(tab.name.lowercase())]?.viewMode
+        ?: (prefs.tabViews[tab.name.lowercase()] ?: "grid")
+else (prefs.tabViews[tab.name.lowercase()] ?: "grid")
+
+internal fun AppViewModel.viewMode(tab: TabKey): String =
+    viewModeOfState(state, tab, state.browser)
+
+/** 按指定浏览页计算排列（返回弹栈、跳转等尚未把该页设为 state.browser 时使用）。 */
+internal fun AppViewModel.viewModeForBrowser(browser: BrowserState, tab: TabKey): String =
+    viewModeOfState(state, tab, browser)
 
 
-internal fun AppViewModel.viewModeFor(ctx: FileContext): String = viewMode(
-        when (ctx) {
-            FileContext.LOCAL -> TabKey.LOCAL
-            FileContext.SYNO -> TabKey.SYNO
-            FileContext.NET -> TabKey.NET
-        }
+internal fun AppViewModel.viewModeFor(ctx: FileContext): String = viewMode(tabOf(ctx))
+
+/** 逐层模式下把改动只写进当前页的层级键；全局模式下维持原 tabSorts 行为。 */
+internal fun AppViewModel.setSort(key: String, dir: String, tabKey: String = "local") {
+    val level = currentLevelKey()
+    val next = if (!state.prefs.layoutAllLevels) {
+        val prev = state.prefs.levelLayouts[level] ?: com.yaoahos.myfilebox.core.LevelLayout()
+        state.prefs.copy(levelLayouts = state.prefs.levelLayouts + (
+            level to prev.copy(sortKey = key, sortDir = dir)
+        ))
+    } else {
+        state.prefs.copy(tabSorts = tabSortsAfterPick(state.prefs.tabSorts, key, dir, tabKey))
+    }
+    // 重排当前页时用显式 key/dir，不依赖推断；否则首页 / 根目录那一刻 browser
+    // 可能还是上一个端（见 sortFiles 的 tabKey 注释）。
+    val browser = state.browser
+    state = state.copy(
+        prefs = next,
+        browser = browser?.copy(items = sortFiles(browser.items, key, dir))
     )
+    persist()
+}
+
+/**
+ * 切换「排列与排序应用到所有层级」。
+ *
+ * 关闭时把此刻三端偏好冻结成 `base:*` 基准，清空旧覆盖以外的部分不动；此后首页、
+ * 分类、收藏与各目录都只写自己的层级键，未改过的页面回退冻结基准，互不串味。
+ * 重新开启时把各端首页在关闭期间的偏好回写为端级偏好，再清空逐层覆盖，
+ * 使「开启后对所有层级生效」以首页此刻的样子为准。
+ */
+/** 「排列与排序应用到所有层级」开关的偏好变换（纯函数，供单测锁定契约）。 */
+internal fun layoutAllLevelsPrefsAfterToggle(prefs: AppPrefs, on: Boolean): AppPrefs = if (on) {
+    val tabSorts = buildMap<String, String> {
+        putAll(prefs.tabSorts)
+        TabKey.entries.forEach { tab ->
+            val k = tab.name.lowercase()
+            val home = prefs.levelLayouts[virtualLevelKeyOf(k, "home")] ?: return@forEach
+            home.sortKey?.let { put("${k}_key", it) }
+            home.sortDir?.let { put("${k}_dir", it) }
+        }
+    }
+    val tabViews = buildMap<String, String> {
+        putAll(prefs.tabViews)
+        TabKey.entries.forEach { tab ->
+            val k = tab.name.lowercase()
+            prefs.levelLayouts[virtualLevelKeyOf(k, "home")]?.viewMode?.let { put(k, it) }
+        }
+    }
+    prefs.copy(
+        layoutAllLevels = true, levelLayouts = emptyMap(),
+        tabSorts = tabSorts, tabViews = tabViews
+    )
+} else {
+    val frozen = TabKey.entries.associate { tab ->
+        val k = tab.name.lowercase()
+        baseLevelKeyOf(k) to com.yaoahos.myfilebox.core.LevelLayout(
+            viewMode = prefs.tabViews[k],
+            sortKey = prefs.tabSorts["${k}_key"] ?: prefs.sortKey,
+            sortDir = prefs.tabSorts["${k}_dir"] ?: prefs.sortDir
+        )
+    }
+    prefs.copy(layoutAllLevels = false, levelLayouts = frozen + prefs.levelLayouts)
+}
+
+internal fun AppViewModel.setLayoutAllLevels(on: Boolean) {
+    // 先落 prefs，再按新口径重排当前可见页（「最近」固定时间倒序，不走排序偏好）。
+    val next = layoutAllLevelsPrefsAfterToggle(state.prefs, on)
+    state = state.copy(prefs = next)
+    val browser = state.browser
+    if (browser != null && !browser.groupByDate) {
+        state = state.copy(
+            browser = browser.copy(
+                grid = effectiveViewMode(next, tabOf(browser.ctx), levelKeyOfState(state, browser)) == "grid",
+                items = sortFiles(browser.items, tabKey = tabKeyOf(browser.ctx))
+            )
+        )
+    }
+    persist()
+}
 
 
 internal fun AppViewModel.toggleViewFor(ctx: FileContext) {
-        toggleView(
-            when (ctx) {
-                FileContext.LOCAL -> TabKey.LOCAL
-                FileContext.SYNO -> TabKey.SYNO
-                FileContext.NET -> TabKey.NET
-            }
-        )
+        toggleView(tabOf(ctx))
     }
+
+/**
+ * 回收站是独立页面，不借用背后目录的层级键。
+ *
+ * 打开回收站时 `state.browser` 仍留着来源目录，若沿用 `toggleView`，切排列会改掉
+ * 那个不可见目录的逐层偏好，而回收站自己又读不到这次改动。
+ */
+internal fun AppViewModel.toggleRecycleView(ctx: FileContext) {
+    val tab = tabOf(ctx)
+    val tabKey = tabKeyOf(ctx)
+    val level = virtualLevelKeyOf(tabKey, "recycle")
+    val next = if (effectiveViewMode(state.prefs, tab, level) == "grid") "list" else "grid"
+    state = state.copy(
+        prefs = if (!state.prefs.layoutAllLevels) {
+            val prev = state.prefs.levelLayouts[level] ?: com.yaoahos.myfilebox.core.LevelLayout()
+            state.prefs.copy(levelLayouts = state.prefs.levelLayouts + (
+                level to prev.copy(viewMode = next)
+            ))
+        } else {
+            state.prefs.copy(
+                viewMode = next,
+                tabViews = state.prefs.tabViews + (tabKey to next)
+            )
+        }
+    )
+    persist()
+}
 
 
 internal fun AppViewModel.toggleView(tab: TabKey) {
-        val next = if (viewMode(tab) == "grid") "list" else "grid"
+        val level = currentLevelKey()
+        val next = if (effectiveViewMode(state.prefs, tab, level) == "grid") "list" else "grid"
+        val browserTab = state.browser?.ctx?.let(::tabOf)
+        if (!state.prefs.layoutAllLevels) {
+            val prev = state.prefs.levelLayouts[level] ?: com.yaoahos.myfilebox.core.LevelLayout()
+            state = state.copy(
+                prefs = state.prefs.copy(levelLayouts = state.prefs.levelLayouts + (
+                    level to prev.copy(viewMode = next)
+                )),
+                browser = if (browserTab == tab) state.browser?.copy(grid = next == "grid") else state.browser
+            )
+            persist()
+            return
+        }
         val map = state.prefs.tabViews.toMutableMap()
         map[tab.name.lowercase()] = next
-        val browserTab = state.browser?.ctx?.let {
-            when (it) {
-                FileContext.LOCAL -> TabKey.LOCAL
-                FileContext.SYNO -> TabKey.SYNO
-                FileContext.NET -> TabKey.NET
-            }
-        }
         state = state.copy(
             prefs = state.prefs.copy(viewMode = next, tabViews = map),
             browser = if (browserTab == tab) state.browser?.copy(grid = next == "grid") else state.browser
@@ -1684,6 +1934,18 @@ internal fun AppViewModel.setGrid(grid: Boolean) {
 
 
 internal fun AppViewModel.setViewMode(tab: TabKey, mode: String) {
+        val level = currentLevelKey()
+        if (!state.prefs.layoutAllLevels) {
+            val prev = state.prefs.levelLayouts[level] ?: com.yaoahos.myfilebox.core.LevelLayout()
+            state = state.copy(
+                prefs = state.prefs.copy(levelLayouts = state.prefs.levelLayouts + (
+                    level to prev.copy(viewMode = mode)
+                )),
+                browser = state.browser?.copy(grid = mode == "grid")
+            )
+            persist()
+            return
+        }
         val map = state.prefs.tabViews.toMutableMap()
         map[tab.name.lowercase()] = mode
         state = state.copy(
@@ -2103,16 +2365,22 @@ internal fun AppViewModel.sortFiles(
      * 也**不要**用 `sortKeyFor(ctx)` 各处零散拼 when 表达式：漏一处就是一处跟着本地走。
      * 统一走 [sortTabKeyOf]。
      */
-    tabKey: String? = null
+    tabKey: String? = null,
+    /** 进入新目录时 state.browser 还是上一页，显式传目标页的层级键。 */
+    levelKey: String? = null
 ): List<FileEntry> {
     // 只在「没显式给 key/dir」时才需要推断端：给了明确偏好就不可能串端。
     // 抽成局部变量是为了让推断逻辑只有一处，避免两处各算一次而出现不一致
     // （`tabKey ?: currentSortTab()` 写两遍就有这个隐患）。
-    val resolvedTab = if (key != null && dir != null) null else (tabKey ?: currentSortTab())
+    val explicit = key != null && dir != null
+    val resolvedTab = if (explicit) null else (tabKey ?: currentSortTab())
+    val tab = resolvedTab ?: currentSortTab()
+    // explicit 时 key/dir 都已给定，resolvedLevel 只用于满足非空类型（不会参与取值）。
+    val resolvedLevel = if (explicit) virtualLevelKeyOf(tab, "home") else (levelKey ?: currentLevelKey())
     return sortEntryList(
         items,
-        key ?: sortKeyFor(resolvedTab ?: currentSortTab()),
-        dir ?: sortDirFor(resolvedTab ?: currentSortTab()),
+        key ?: effectiveSortKey(state.prefs, tab, resolvedLevel),
+        dir ?: effectiveSortDir(state.prefs, tab, resolvedLevel),
         foldersFirst
     )
 }

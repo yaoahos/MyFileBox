@@ -172,6 +172,20 @@ internal fun AppViewModel.loadPrefs(): AppPrefs {
                     prefsStore.getString("${tab}_sort_dir", null)?.let { put("${tab}_dir", it) }
                 }
             },
+            layoutAllLevels = prefsStore.getBoolean("layout_all_levels", true),
+            levelLayouts = runCatching {
+                val json = JSONObject(prefsStore.getString("level_layouts", null) ?: return@runCatching emptyMap())
+                buildMap {
+                    json.keys().forEach { key ->
+                        val obj = json.optJSONObject(key) ?: return@forEach
+                        put(key, com.yaoahos.myfilebox.core.LevelLayout(
+                            viewMode = obj.optString("view_mode", null),
+                            sortKey = obj.optString("sort_key", null),
+                            sortDir = obj.optString("sort_dir", null)
+                        ))
+                    }
+                }
+            }.getOrDefault(emptyMap()),
             volumeId = prefsStore.getString("volume_id", "") ?: "",
             recycleDays = prefsStore.getInt("recycle_days", 30),
             cacheKeepDays = prefsStore.getInt("cache_keep_days", 7),
@@ -537,6 +551,16 @@ private fun AppViewModel.writePrefsSnapshot(
             .putString("syno_sort_dir", prefs.tabSorts["syno_dir"] ?: prefs.sortDir)
             .putString("net_sort_key", prefs.tabSorts["net_key"] ?: prefs.sortKey)
             .putString("net_sort_dir", prefs.tabSorts["net_dir"] ?: prefs.sortDir)
+            .putBoolean("layout_all_levels", prefs.layoutAllLevels)
+            .putString("level_layouts", JSONObject().apply {
+                prefs.levelLayouts.forEach { (key, value) ->
+                    put(key, JSONObject().apply {
+                        value.viewMode?.let { put("view_mode", it) }
+                        value.sortKey?.let { put("sort_key", it) }
+                        value.sortDir?.let { put("sort_dir", it) }
+                    })
+                }
+            }.toString())
             .putString("view_mode", prefs.viewMode)
             .putString("tab_views", JSONObject().apply {
                 prefs.tabViews.forEach { (key, value) -> put(key, value) }

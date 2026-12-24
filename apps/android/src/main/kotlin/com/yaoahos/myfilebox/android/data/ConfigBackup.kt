@@ -97,6 +97,7 @@ object ConfigBackup {
     private val LOCAL_KEYS = listOf("module_order", "hidden_modules")
     private val CATEGORY_KEYS = listOf(
         "category_order", "category_expanded", "section_views", "tab_views", "view_mode",
+        "layout_all_levels", "level_layouts",
         "sort_key", "sort_dir",
         "local_sort_key", "local_sort_dir",
         "syno_sort_key", "syno_sort_dir",

@@ -90,6 +90,18 @@ class ConfigBackupPayloadTest {
     }
 
     @Test
+    fun `逐层排列排序开关与覆盖表随视图偏好备份`() {
+        val data = payloadOf(sample + mapOf(
+            "layout_all_levels" to false,
+            "level_layouts" to """{"local:/DCIM":{"sort_key":"name","sort_dir":"asc"}}"""
+        )).getJSONObject("data").getJSONObject("category")
+        assertFalse("layout_all_levels 应导出", data.getBoolean("layout_all_levels"))
+        assertTrue("layout_all_levels 应为布尔", data.opt("layout_all_levels") is Boolean)
+        assertTrue("level_layouts 应导出", data.has("level_layouts"))
+        assertFalse(payloadOf(sample).getJSONObject("data").getJSONObject("category").has("layout_all_levels"))
+    }
+
+    @Test
     fun `集合类型导出为数组`() {
         val local = payloadOf(sample).getJSONObject("data").getJSONObject("local")
         val hidden = local.getJSONArray("hidden_modules")

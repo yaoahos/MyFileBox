@@ -78,6 +78,18 @@ data class ShareLink(
     val invalid: Boolean = false // 链接目标已不存在 / 未返回 url
 )
 
+/**
+ * 单个层级的排列与排序覆盖（关闭「排列与排序应用到所有层级」时使用）。
+ *
+ * 三个字段都为 null 表示该层没单独改过，回退到所在端的全局偏好；
+ * 只写用户实际改过的字段，避免「只改了排序却把排列锁成默认」。
+ */
+data class LevelLayout(
+    val viewMode: String? = null,
+    val sortKey: String? = null,
+    val sortDir: String? = null
+)
+
 data class AppPrefs(
     val defaultTab: TabKey = TabKey.LOCAL,
     val showLocal: Boolean = true,
@@ -115,6 +127,13 @@ data class AppPrefs(
     val sortDir: String = "asc",
     /** 每个底栏独立的排序：key = "local_key"/"local_dir"/"syno_key"/…，空 = 用全局 sortKey/sortDir。 */
     val tabSorts: Map<String, String> = emptyMap(),
+    /**
+     * 排列与排序是否应用到所有层级。默认开（保持原有行为：同一端内的目录共用该端偏好）。
+     * 关闭后每个目录独立保存自己的排列与排序，见 [LevelLayout]。
+     */
+    val layoutAllLevels: Boolean = true,
+    /** 逐层排列与排序覆盖：key = "local:<path>" / "syno:<server>:<location>" / "net:<netId>:<location>"。 */
+    val levelLayouts: Map<String, LevelLayout> = emptyMap(),
     val recycleDays: Int = 30,
     /**
      * 在线打开 / 预览产生的本机缓存保留天数：0 = 永不自动清理。

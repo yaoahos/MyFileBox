@@ -265,7 +265,7 @@ internal fun LocalHome(state: MyFileBoxState, vm: AppViewModel) {
                         item {
                             SectionTitle("内部存储", trailing = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    HomeSortButton(vm, "local")
+                                    HomeSortButton(state, vm, "local")
                                     SectionViewToggle(state, vm, "localFolders")
                                 }
                             })
@@ -274,7 +274,7 @@ internal fun LocalHome(state: MyFileBoxState, vm: AppViewModel) {
                         // 这里必须给出「没有匹配」而不是一块空白——空白会被当成加载失败。
                         if (filteringHome) {
                             item { FilterEmptyHint(vm) }
-                        } else if (vm.viewMode(TabKey.LOCAL) == "grid") {
+                        } else if (viewModeOfState(state, TabKey.LOCAL, null) == "grid") {
                             // 根目录常常一两百个条目。整块塞进一个 item 会让首帧把
                             // 全部卡片组合一遍（实测单帧 1.2 秒）；按行拆成独立 item，
                             // 交给 LazyColumn 只组合可见的几行。
@@ -518,7 +518,7 @@ internal fun SectionViewToggle(state: MyFileBoxState, vm: AppViewModel, key: Str
         key.startsWith("syno") -> TabKey.SYNO
         else -> TabKey.NET
     }
-    val grid = vm.viewMode(tab) == "grid"
+    val grid = viewModeOfState(state, tab, null) == "grid"
     // 选择态下不给切视图：宫格↔列表会清空布局重排，勾选位置跟着跳。
     val enabled = !state.homeSelecting
     // 与内部层级的切换按钮保持同一套样式：onSurface + 21dp。
@@ -536,21 +536,21 @@ internal fun SectionViewToggle(state: MyFileBoxState, vm: AppViewModel, key: Str
 
 /** 首页排序按钮：点击在按钮下方展开排序菜单（不弹窗），可实时看排序变化。 */
 @Composable
-internal fun HomeSortButton(vm: AppViewModel, tabKey: String = "local") {
+internal fun HomeSortButton(state: MyFileBoxState, vm: AppViewModel, tabKey: String = "local") {
     // 直接复用浏览页 / 搜索页 / 回收站那只 [SortMenuButton]，不再各写一套。
     //
     // 早先首页有自己的一份实现：图标、字号、升序降序的箭头都一样，但菜单项的
     // 「点击当前已选项 = 翻转方向」逻辑与 SortMenuButton 略有出入，且尺寸要单独维护。
     // 同一类操作在两处各有一份代码，改一处漏一处就是用户看到的「风格不统一」。
     // 现在三端首页（本地 / 群晖 / 网络）与所有列表页共用同一个组件。
+    // 只读偏好走本页快照，避免转场时退出页跟随新目录的逐层偏好变化。
     SortMenuButton(
-        sortKey = vm.sortKeyFor(tabKey),
-        sortDir = vm.sortDirFor(tabKey),
+        sortKey = sortKeyOfState(state, tabKey, null),
+        sortDir = sortDirOfState(state, tabKey, null),
         onPick = { key, dir -> vm.setSort(key, dir, tabKey) },
         showSize = tabKey == "local",
         // 首页选择态下同样不能换排序（三个端一致）。
-        // 不在这里传参而是读 vm.state：调用点分散在三个 Home，逐个接线容易漏掉一处。
-        enabled = !vm.state.homeSelecting
+        enabled = !state.homeSelecting
     )
 }
 

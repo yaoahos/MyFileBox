@@ -46,7 +46,6 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.Check
@@ -186,13 +185,13 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
     // 于是回顶被覆盖，用户看到的就是「切换排序时不会切到顶部」。
     // 把排序纳入键后，排序一变就拿到一个**全新的状态对象**（偏移天然为 0），
     // 不存在旧锚点可恢复，也就不需要任何补救性的滚动。
-    val sortTabKey = when (browser.ctx) {
-        FileContext.LOCAL -> "local"
-        FileContext.SYNO -> "syno"
-        FileContext.NET -> "net"
-    }
-    val sortKeyNow = vm.sortKeyFor(sortTabKey)
-    val sortDirNow = vm.sortDirFor(sortTabKey)
+    val sortTabKey = tabKeyOf(browser.ctx)
+    val pageTab = tabOf(browser.ctx)
+    // 一律以本页快照 state 计算，不读 vm 的实时 state：转场期间退出页用的是
+    // 进入时的快照，若去读 vm 的实时层级偏好，会被新目录的排序/排列改写而闪动。
+    val sortKeyNow = sortKeyOfState(state, sortTabKey, browser)
+    val sortDirNow = sortDirOfState(state, sortTabKey, browser)
+    val viewModeNow = viewModeOfState(state, pageTab, browser)
     // **列表 / 宫格的滚动状态以「排序键 + 方向」为 remember 键。**
     // 排序一变就构造全新状态（首项下标 0），旧锚点无从恢复，自然回到顶部；
     // 切换宫格/列表不会重置，因为两者共用同一对键。
@@ -414,8 +413,8 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                     // 「最近」是按日期分区的时间流，排序与它无关，这里不提供排序入口。
                     if (!browser.groupByDate) {
                         SortMenuButton(
-                            sortKey = vm.sortKeyFor(sortTabKey),
-                            sortDir = vm.sortDirFor(sortTabKey),
+                            sortKey = sortKeyNow,
+                            sortDir = sortDirNow,
                             onPick = { key, dir -> vm.setSort(key, dir, sortTabKey) },
                             showSize = true,
                             // 选择态下不能换排序：换一次排序条目就整体重排，
@@ -432,8 +431,8 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                         enabled = !selecting
                     ) {
                         Icon(
-                            if (vm.viewModeFor(browser.ctx) == "grid") Icons.AutoMirrored.Outlined.ViewList else Icons.Outlined.GridView,
-                            if (vm.viewModeFor(browser.ctx) == "grid") "列表" else "宫格",
+                            if (viewModeNow == "grid") Icons.AutoMirrored.Outlined.ViewList else Icons.Outlined.GridView,
+                            if (viewModeNow == "grid") "列表" else "宫格",
                             tint = if (!selecting) MaterialTheme.colorScheme.onSurface
                             else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
                             modifier = Modifier.size(21.dp)
@@ -463,13 +462,8 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                 if (!browser.groupByDate) {
                     // 必须显示当前页所属底栏的排序偏好：早先读全局 sortKey/sortDir，
                     // 群晖/网络页会显示本地的排序（「名称·升序」），与实际列表不一致。
-                    val labelTabKey = when (browser.ctx) {
-                        FileContext.LOCAL -> "local"
-                        FileContext.SYNO -> "syno"
-                        FileContext.NET -> "net"
-                    }
                     Text(
-                        sortLabel(vm.sortKeyFor(labelTabKey), vm.sortDirFor(labelTabKey)),
+                        sortLabel(sortKeyNow, sortDirNow),
                         fontSize = 12.sp, color = MutedText
                     )
                 }
@@ -594,7 +588,7 @@ fun BrowserScreen(state: MyFileBoxState, vm: AppViewModel) {
                             title = "这个文件夹是空的"
                         )
                     }
-                } else if (vm.viewModeFor(browser.ctx) == "grid") {
+                } else if (viewModeNow == "grid") {
                     LazyVerticalGrid(
                         state = gridState,
                         // 列数按屏宽自适应（手机 4 列、平板 5~7 列），口径见 [mediaGridColumns]。
@@ -1101,7 +1095,7 @@ fun SortMenuButton(
             }
             items.forEach { (value, label) ->
                 val active = sortKey == value
-                DropdownMenuItem(
+                PressableDropdownMenuItem(
                     text = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(

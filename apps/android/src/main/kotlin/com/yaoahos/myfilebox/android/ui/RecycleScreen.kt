@@ -91,7 +91,8 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
     var sortKey by remember { mutableStateOf("time") }
     var sortDir by remember { mutableStateOf("desc") }
     // 清单 14（3.2.0）：回收站视图与外部浏览同步（外面宫格→回收站宫格）。
-    val grid = vm.viewModeFor(state.recycleContext) == "grid"
+    val recycleLevel = virtualLevelKeyOf(tabKeyOf(state.recycleContext), "recycle")
+    val grid = effectiveViewMode(state.prefs, tabOf(state.recycleContext), recycleLevel) == "grid"
     val selecting = state.recycleSelecting
     // 只有群晖回收站里的文件夹能进：`#recycle` 保留原路径，文件夹是真实可浏览的目录；
     // 本地回收站的文件夹是一个独立删除单元，内部没有可列的目录结构。
@@ -228,7 +229,7 @@ fun RecycleScreen(state: MyFileBoxState, vm: AppViewModel) {
                             // 撑到 48dp，而选择态只有 40dp 的全选按钮——一进选择整条栏矮 8dp，
                             // 列表跟着上移（也就是用户说的「选择时页面跳」）。
                             IconButton(
-                                onClick = { vm.toggleViewFor(state.recycleContext) },
+                                onClick = { vm.toggleRecycleView(state.recycleContext) },
                                 modifier = Modifier.size(40.dp)
                             ) {
                                 Icon(

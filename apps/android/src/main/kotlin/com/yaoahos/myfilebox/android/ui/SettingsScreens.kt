@@ -252,6 +252,18 @@ fun SettingsScreen(
                         )
                     }
                 )
+                SettingRow(
+                    Icons.Outlined.Apps,
+                    "排列与排序应用到所有层级",
+                    "关闭后每个文件夹单独生效，开启后对所有层级生效",
+                    onClick = { vm.setLayoutAllLevels(!state.prefs.layoutAllLevels) },
+                    trailing = {
+                        Switch(
+                            checked = state.prefs.layoutAllLevels,
+                            onCheckedChange = vm::setLayoutAllLevels
+                        )
+                    }
+                )
             }
         }
         item {

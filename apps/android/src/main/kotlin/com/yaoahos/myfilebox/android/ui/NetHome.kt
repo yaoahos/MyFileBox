@@ -205,7 +205,7 @@ internal fun NetHome(state: MyFileBoxState, vm: AppViewModel) {
             item {
                 SectionTitle("已连接的位置", trailing = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        HomeSortButton(vm, "net")
+                        HomeSortButton(state, vm, "net")
                         SectionViewToggle(state, vm, "netConnections")
                     }
                 })
@@ -214,7 +214,7 @@ internal fun NetHome(state: MyFileBoxState, vm: AppViewModel) {
             // 会因参数只有 vm 而被跳过，网络回调后提示永远停在首次的 null。
             val deviceNotice = vm.networkNotice()
             if (deviceNotice != null) item { DeviceNoticeRow(deviceNotice) }
-            val netGrid = vm.viewMode(TabKey.NET) == "grid"
+            val netGrid = viewModeOfState(state, TabKey.NET, null) == "grid"
             val sortedConnections = vm.sortedConnections(state.connections)
                 .filter { itemMatchesFilter(it.name, true, state.homeNameFilter, state.homeExtensionFilter) }
             val netFilterOn = state.homeNameFilter.isNotBlank() || state.homeExtensionFilter.isNotBlank()
