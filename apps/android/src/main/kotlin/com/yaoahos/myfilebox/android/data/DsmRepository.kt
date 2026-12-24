@@ -448,9 +448,12 @@ class DsmRepository {
         }
     }
 
-    suspend fun login(session: Session, password: String): DsmLoginResult = withContext(Dispatchers.IO) {
+    suspend fun login(session: Session, password: String, quick: Boolean = false): DsmLoginResult = withContext(Dispatchers.IO) {
         // 每次登录都重置，避免上一轮的错误码影响本轮「鉴权失败就停」的判断。
         lastErrorCode = 0
+        // 切网自愈时旧网络的端点可能已经不可达，用 4s/24s 的 fastClient 尽快换下一个候选；
+        // 手动登录仍用常规 client，避免弱网下把正常登录误判成失败。
+        val http = if (quick) fastClient else client
 
         fun attempt(askSynoToken: Boolean): DsmLoginResult {
             val base = baseOf(session)
@@ -464,7 +467,7 @@ class DsmRepository {
                 .add("format", "sid")
             if (askSynoToken) builder.add("enable_syno_token", "yes")
             return runCatching {
-                client.newCall(
+                http.newCall(
                     Request.Builder().url("$base/webapi/auth.cgi").post(builder.build()).build()
                 ).execute().use { response ->
                     val text = response.body?.string().orEmpty()

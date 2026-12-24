@@ -278,8 +278,13 @@ internal fun AppViewModel.requestSynoRecovery(reason: String, force: Boolean = f
             // 旧 socket 指向的可能是已经离开的局域网，先全部踢掉再重新解析通道。
             // 中继缓存（quickconnect）不清：它跨网络依然可达，清了只会让重连多绕一圈探测。
             dsm.evictConnections()
-            for (attempt in 0 until 3) {
-                if (renewSynoSession(force = true)) {
+            // 端点可达且不是切网窗口（典型是 DSM 会话超时 / 读超时）：
+            // 允许先在同一端点换一次 SID，不必走整套 QuickConnect 解析与探测。
+            val fastSameEndpoint = state.session?.endpoint?.let {
+                !blocksRequest(it, onLanTransport())
+            } == true && !recentNetworkChange()
+            for (attempt in 0 until 2) {
+                if (renewSynoSession(force = true, fastSameEndpoint = fastSameEndpoint)) {
                     android.util.Log.w("MFB-NET", "recover ok: $reason attempt=$attempt")
                     // 恢复后把群晖列表重刷一遍；skipRecovery 防止「刷新失败→再恢复」死循环。
                     // 用户若停在某个共享目录里，刷共享列表他看不见——直接把那一页读回来，
@@ -290,8 +295,10 @@ internal fun AppViewModel.requestSynoRecovery(reason: String, force: Boolean = f
                     if (open != null) loadFolder(open.location) else refreshSyno(skipRecovery = true)
                     return@launch
                 }
-                dsm.clearQcCache()
-                kotlinx.coroutines.delay(1_500L * (attempt + 1))
+                // 只清一次缓存：每轮都清会让第二次重试再跑一遍完整解析，
+                // 才是「切网重连比手动登录慢得多」的主要来源。
+                if (attempt == 0) dsm.clearQcCache()
+                kotlinx.coroutines.delay(1_000L * (attempt + 1))
             }
             android.util.Log.w("MFB-NET", "recover failed: $reason")
             val endpoint = state.session?.endpoint.orEmpty()

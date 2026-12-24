@@ -603,7 +603,11 @@ internal fun AppViewModel.clearInvalidShareLinks() {
      * 150 来源 IP 变更，都会让上传接口拒绝请求。用记住的密码静默换一个新 SID 再重试一次。
      * 注意 state 写回必须在主线程（Compose mutableStateOf 红线），IO 只做网络与解析。
      */
-internal suspend fun AppViewModel.renewSynoSession(force: Boolean = false): Boolean {
+internal suspend fun AppViewModel.renewSynoSession(
+    force: Boolean = false,
+    /** 自愈路径：端点可达且非切网时，允许先在同一端点快速换 SID，省掉整套通道解析。 */
+    fastSameEndpoint: Boolean = false
+): Boolean {
         // 三种情况允许重连：
         // 1. 显式 force（网络切换回调）；
         // 2. DSM 会话错误码（106/107/119/150）；
@@ -620,7 +624,7 @@ internal suspend fun AppViewModel.renewSynoSession(force: Boolean = false): Bool
         // QuickConnect 候选解析 / 直连探测要几秒，用户看到的就是「进文件夹偶发要加载一会」。
         // 这一步只发一次登录请求，成功即返回；失败再回落到下面的完整通道修复。
         val sessionError = dsm.lastErrorCode in setOf(106, 107, 119, 150)
-        if (!force && sessionError && !networkRecentlyChanged && password.isNotBlank()) {
+        if ((!force || fastSameEndpoint) && sessionError && !networkRecentlyChanged && password.isNotBlank()) {
             val sameEndpoint = withContext(Dispatchers.IO) {
                 val login = runCatching { dsm.login(current, password) }.getOrNull()
                 if (login != null && login.success && !login.sid.isNullOrBlank()) {
@@ -661,7 +665,7 @@ internal suspend fun AppViewModel.renewSynoSession(force: Boolean = false): Bool
                     endpoint = endpoint.baseUrl,
                     mode = endpoint.label
                 )
-                val login = runCatching { dsm.login(provisional, password) }.getOrNull()
+                val login = runCatching { dsm.login(provisional, password, quick = networkRecentlyChanged) }.getOrNull()
                 return if (login != null && login.success && login.sid != null) {
                     provisional.copy(
                         sid = login.sid,
