@@ -36,8 +36,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.Modifier
@@ -584,6 +591,48 @@ fun rememberFlashClick(onClick: () -> Unit): () -> Unit {
     return remember(handler) {
         {
             handler.postDelayed({ current() }, PressFeedback.ACTION_DELAY_MS)
+        }
+    }
+}
+
+/**
+ * 下拉菜单项：与全应用统一的一层按压淡片，不画 M3 默认的矩形波纹。
+ *
+ * M3 `DropdownMenuItem` 自带 `LocalIndication` 波纹，与标题栏
+ * [RipplelessIconButton] 的自绘淡片是两套反馈——右上角「更多」菜单点下去
+ * 会先闪一下直角波纹，和刚点过的图标按钮观感不一致。这里沿用
+ * `DropdownMenuItem` 的 48dp 最小高与 4dp 圆角，把按压反馈换成全局口径，
+ * 并把「图标 + 文字」作为一个整体在菜单内水平居中：
+ * 图标槽与实际 18dp 图标等宽（不再多出 3dp 空白），图标与文字间距 10dp，
+ * 左右内边距同为 14dp，使整体左右两侧留白对称。
+ */
+@Composable
+fun PressableDropdownMenuItem(
+    text: @Composable () -> Unit,
+    onClick: () -> Unit,
+    leadingIcon: @Composable (() -> Unit)? = null,
+    enabled: Boolean = true
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .hapticClickable(interactionSource = interaction, enabled = enabled, onClick = onClick)
+            .pressFeedback(interaction, radius = 4.dp, enabled = enabled)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (leadingIcon != null) {
+                Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) { leadingIcon() }
+                Spacer(Modifier.width(10.dp))
+            }
+            Box { text() }
         }
     }
 }

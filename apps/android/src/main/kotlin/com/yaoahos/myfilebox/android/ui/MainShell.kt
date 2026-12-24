@@ -93,7 +93,6 @@ import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -339,7 +338,7 @@ fun HeaderOverflow(
             // 破坏性的「清空」放最顶：回收站里最该一眼看到、也最容易误触的操作，
             // 红色 + 置顶比埋在菜单底部更难漏看。
             if (clearAction != null) {
-                DropdownMenuItem(
+                PressableDropdownMenuItem(
                     text = { Text(clearLabel, fontSize = 13.sp, color = MaterialTheme.colorScheme.error) },
                     leadingIcon = {
                         Icon(
@@ -357,19 +356,19 @@ fun HeaderOverflow(
             // 各底栏的收藏 / 回收只管各自的文件（清单 5）：本地只含本地，
             // 群晖看群晖的收藏与 #recycle 回收站，网络文件不提供这两项。
             if (!hideNavigation && favoritesContext != FileContext.NET) {
-                DropdownMenuItem(
+                PressableDropdownMenuItem(
                     text = { Text("收藏", fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Outlined.StarBorder, null, modifier = Modifier.size(18.dp)) },
                     onClick = { expanded = false; vm.openFavorites(favoritesContext) }
                 )
-                DropdownMenuItem(
+                PressableDropdownMenuItem(
                     text = { Text("回收", fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, modifier = Modifier.size(18.dp)) },
                     onClick = { expanded = false; vm.openRecycle(favoritesContext) }
                 )
                 if (favoritesContext == FileContext.SYNO) {
                     // 群晖共享管理紧跟回收下方（清单 5）：统一查看 / 取消共享链接。
-                    DropdownMenuItem(
+                    PressableDropdownMenuItem(
                         text = { Text("共享", fontSize = 13.sp) },
                         leadingIcon = { Icon(Icons.Outlined.Share, null, modifier = Modifier.size(18.dp)) },
                         onClick = { expanded = false; vm.openShareManager() }
@@ -377,7 +376,7 @@ fun HeaderOverflow(
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
             }
-            DropdownMenuItem(
+            PressableDropdownMenuItem(
                 text = {
                     // 传输只此一处入口；有任务时在后面标出数量，不用再额外放一个按钮。
                     val running = vm.transfers.count { it.status == TransferStatus.RUNNING && !it.quiet }
@@ -388,7 +387,7 @@ fun HeaderOverflow(
             )
             if (showFilter) {
                 // 筛选紧跟「设置」上方：两个都是整页范围的开关，放一起更好找。
-                DropdownMenuItem(
+                PressableDropdownMenuItem(
                     text = {
                         Text(
                             if (activeFilter.isBlank()) "筛选" else "筛选 · $activeFilter",
@@ -406,7 +405,7 @@ fun HeaderOverflow(
                 )
             }
             if (showSettings) {
-                DropdownMenuItem(
+                PressableDropdownMenuItem(
                     text = { Text("设置", fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Outlined.Settings, null, modifier = Modifier.size(18.dp)) },
                     onClick = { expanded = false; vm.openSettings() }
@@ -414,7 +413,7 @@ fun HeaderOverflow(
             }
             if (showHome) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
-                DropdownMenuItem(
+                PressableDropdownMenuItem(
                     text = { Text("首页", fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Outlined.Home, null, modifier = Modifier.size(18.dp)) },
                     onClick = { expanded = false; vm.goHome(favoritesContext) }
