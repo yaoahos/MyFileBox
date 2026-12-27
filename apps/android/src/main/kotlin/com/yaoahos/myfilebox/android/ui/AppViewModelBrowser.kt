@@ -117,11 +117,16 @@ internal fun AppViewModel.refreshLocal(pullToken: Int? = null) {
         localScanInFlight = true
         viewModelScope.launch {
             try {
+                // 本轮扫描的代次基准：扫描期间若发生本地增删（删除 / 还原 / 新建），
+                // 拿回来的就是删除前的旧快照，写回会把已删条目又塞回列表，必须作废重扫。
+                val scanSeq = localMutationSeq
                 // 先把根目录一层铺上，深扫描完成后再整体替换：
                 // 否则文件多的设备上首页会空白几秒，看起来像「必须手动刷新」。
                 if (state.localFiles.isEmpty() && state.localFolders.isEmpty()) {
                     val quick = withContext(Dispatchers.IO) { local.quickSnapshot(showHidden = state.prefs.showHiddenFiles) }
-                    if (state.localFiles.isEmpty() && state.localFolders.isEmpty()) {
+                    if (state.localFiles.isEmpty() && state.localFolders.isEmpty() &&
+                        localMutationSeq == scanSeq
+                    ) {
                         state = state.copy(
                             localFiles = quick.files,
                             localFolders = quick.folders,
@@ -134,6 +139,12 @@ internal fun AppViewModel.refreshLocal(pullToken: Int? = null) {
                     }
                 }
                 val snapshot = withContext(Dispatchers.IO) { local.snapshot(showHidden = state.prefs.showHiddenFiles) }
+                // 扫描期间发生过本地增删：这份快照已过期，整份丢弃并排队重扫一次
+                // （finally 会看到 localScanPending 后补跑 refreshLocal）。
+                if (localMutationSeq != scanSeq) {
+                    localScanPending = true
+                    return@launch
+                }
                 // 「最近」要在全盘结果上做时间窗、噪音名、缓存目录、备份副本判定
                 // （每项多次 lowercase + split + 正则）再排序。以前这段跑在主线程，
                 // 冷启动首帧会被它拖出上百毫秒——和扫描本身一样重，必须在 IO 里做完。

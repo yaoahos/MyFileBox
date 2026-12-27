@@ -1057,7 +1057,12 @@ internal fun AppViewModel.openWithPackage(file: FileEntry, pkg: String) {
         if (state.openForceCtx.isNotBlank()) {
             state = state.copy(openForceCtx = "", openForceNetId = "")
         }
-        val local = file.path.startsWith("/") && File(file.path).exists()
+        // 本地路径但文件已不存在（被移入回收站 / 别的应用删掉，而界面缓存还没刷掉）：
+        // 不能再按「远端文件」去读——那样会走云端/网络分支，报出「请确认连接正常且文件
+        // 有读权限」这种与事实不符的权限提示。直接说清文件已不在原位置，并把这条从
+        // 本地缓存列表里摘掉（与删除流程同一口径的增量同步）。
+        val isLocalPath = file.path.startsWith("/")
+        val local = isLocalPath && File(file.path).exists()
         if (local) {
             if (file.kind == FileKind.IMAGE) {
                 // 图片必须交给「媒体库 URI」，否则相册拿到的只是一份外部文件，
@@ -1070,6 +1075,18 @@ internal fun AppViewModel.openWithPackage(file: FileEntry, pkg: String) {
             }
             openLocalIntent(file, pkg)
             return
+        }
+        if (isLocalPath) {
+            // 只有「本地根之内的路径」才按本地丢失处理：群晖 / 网络路径虽然也以 `/` 开头
+            // （如 /photo/2026），不能误判成本地文件没了。
+            val root = state.localRoot.trimEnd('/').ifBlank { "/" }
+            val underLocalRoot = file.path == root || file.path.startsWith("$root/")
+            if (underLocalRoot) {
+                // 把已不在原位置的那条从所有本地缓存列表里摘掉，避免反复点、反复报错；
+                // 提示文案由 pruneMissingLocalEntries 统一给出。
+                pruneMissingLocalEntries(listOf(file))
+                return
+            }
         }
         val (autoCtx, autoNetId) = sourceContext(file)
         val ctx = forcedCtx ?: autoCtx

@@ -934,31 +934,7 @@ class LocalRepository(private val context: Context) {
             // 详情里的「修改时间」必须在搬运前记下（2026-12-17）。
             val modified = source.lastModified().takeIf { it > 0 } ?: System.currentTimeMillis()
             val id = newRecycleId(dir)
-            val target = File(dir, id)
-            val ok = runCatching {
-                if (!source.renameTo(target)) {
-                    // overwrite = false：名字刚查过不存在，真撞上也要失败而不是把别人的数据顶掉
-                    try {
-                        if (isDir) source.copyRecursively(target, overwrite = false)
-                        else source.copyTo(target, overwrite = false)
-                    } catch (t: Throwable) {
-                        // 复制到一半失败会留下半个目标文件，清掉再抛
-                        runCatching { if (isDir) target.deleteRecursively() else target.delete() }
-                        throw t
-                    }
-                    // 源删不掉（只读、被占用）就不算删除成功：回收站里已经有一份副本，
-                    // 再把副本回滚掉，否则用户会在原位置和回收站同时看到这个文件，
-                    // 界面却报「已删除」。
-                    val goneFromSource = if (isDir) source.deleteRecursively() else source.delete()
-                    if (!goneFromSource) {
-                        runCatching { if (isDir) target.deleteRecursively() else target.delete() }
-                        error("源文件删除失败")
-                    }
-                }
-                true
-            }.getOrDefault(false)
-            if (ok) {
-                writeRecycleMeta(dir, id, originalPath, entry.name, isDir, size, modifiedAt = modified)
+            if (moveEntryIntoRecycle(dir, source, id, originalPath, entry.name, isDir, size, modified)) {
                 moved += entry
             }
             onProgress?.invoke(index + 1, total)
@@ -2043,18 +2019,6 @@ internal fun migrateLegacyRecycleDir(legacy: File, target: File) {
     if (legacy.listFiles().isNullOrEmpty()) legacy.delete()
 }
 
-/** 同卷 rename 优先（瞬时），失败才退化复制 + 删源。 */
-internal fun moveRecycleEntry(src: File, dest: File) {
-    if (dest.exists()) return
-    if (src.renameTo(dest)) return
-    runCatching {
-        // overwrite = false：调用方保证 dest 不存在，真撞上时宁可失败也不覆盖
-        copyPreservingLastModified(src, dest)
-    }.onSuccess {
-        if (src.isDirectory) src.deleteRecursively() else src.delete()
-    }
-}
-
 /**
  * 复制文件/目录并保留修改时间（跨卷回退路径用）。
  * copyTo / copyRecursively 不带走 mtime，还原后修改时间会变成当前时间
@@ -2099,6 +2063,98 @@ internal fun mergeDirectoryInto(source: File, target: File) {
         }
     }
     if (source.exists() && source.listFiles().orEmpty().isEmpty()) source.delete()
+}
+
+/** 同卷 rename 优先（瞬时），失败才退化复制 + 删源。 */
+internal fun moveRecycleEntry(src: File, dest: File) {
+    if (dest.exists()) return
+    if (src.renameTo(dest)) return
+    runCatching {
+        // overwrite = false：调用方保证 dest 不存在，真撞上时宁可失败也不覆盖
+        copyPreservingLastModified(src, dest)
+    }.onSuccess {
+        // 删源失败就回滚 dest，否则源和 dest 各留一份（迁移、还原都会重复显示）。
+        if (!deleteTreeStrict(src)) deleteTreeStrict(dest)
+    }.onFailure {
+        deleteTreeStrict(dest)
+    }
+}
+
+/**
+ * 把一条移入回收站；只有「源已确实消失、副本已落到回收站」才返回 true。
+ *
+ * 快路径是同卷 rename（瞬时、原位置立即消失）。rename 失败（跨挂载点、FUSE 限制、
+ * 源目录被占用）时，旧实现先复制进可见回收站再删源，删不掉就回滚；但回滚只用了
+ * `runCatching`，没检查删除结果，回滚失败会在 `.trash` 里留下无索引的孤儿副本，
+ * 又被 [readRecycleRoot] 认领显示——用户看到「报权限问题，回收站有、原位置也有」。
+ *
+ * 现在先复制到回收站同父目录下的隐藏暂存区 `.trash-pending`，只有源删除成功后
+ * 才把副本 rename 到正式条目；任何失败路径下可见回收站都不会出现双份副本。
+ */
+internal fun moveEntryIntoRecycle(
+    dir: File,
+    source: File,
+    id: String,
+    originalPath: String,
+    name: String,
+    isDir: Boolean,
+    size: Long,
+    modifiedAt: Long
+): Boolean {
+    val target = File(dir, id)
+    if (!source.renameTo(target)) {
+        val pendingDir = File(dir.parentFile, ".trash-pending").apply { mkdirs() }
+        runCatching {
+            val marker = File(pendingDir, NO_MEDIA)
+            if (!marker.exists()) marker.createNewFile()
+        }
+        val pending = File(pendingDir, id)
+        if (!copyEntry(source, pending, isDir)) {
+            deleteTreeStrict(pending)
+            return false
+        }
+        if (!deleteTreeStrict(source)) {
+            // 源删不掉（无权限 / 被占用）：清掉暂存副本，绝不在回收站留下副本
+            deleteTreeStrict(pending)
+            return false
+        }
+        if (!pending.renameTo(target)) {
+            if (!copyEntry(pending, target, isDir)) {
+                // 源已删，尽量把副本放回原位置，避免数据丢失
+                copyEntry(pending, source, isDir)
+                return false
+            }
+            deleteTreeStrict(pending)
+        }
+    }
+    // 走到这里数据已经在回收站里（rename 成功或复制完成），删除本身算成功。
+    // `.meta` 只是索引：写失败时 readRecycleRoot 会按孤儿数据认领显示，
+    // 不能因为索引写失败把「已移走」判成失败——否则界面保留原条目却打不开，
+    // 回收站里又确实有这一份，正是「回收站有文件、本地也有文件、打不开」。
+    writeRecycleMeta(dir, id, originalPath, name, isDir, size, modifiedAt = modifiedAt)
+    return true
+}
+
+/** 逐项复制文件或目录；overwrite = false，目标已存在时判失败。 */
+internal fun copyEntry(from: File, to: File, isDir: Boolean): Boolean = runCatching {
+    if (isDir) LocalRepository.copyDirectoryTree(from, to)
+    else {
+        from.copyTo(to, overwrite = false)
+        true
+    }
+}.getOrDefault(false)
+
+/**
+ * 严格删除文件或目录树：所有子项都删掉才返回 true，遇到失败立即停止，
+ * 避免像 `File.deleteRecursively()` 那样忽略部分失败、或继续破坏剩余子项。
+ */
+internal fun deleteTreeStrict(file: File): Boolean {
+    if (!file.exists()) return true
+    if (file.isFile) return file.delete()
+    if (!file.isDirectory) return false
+    val children = file.listFiles() ?: return false
+    if (children.any { !deleteTreeStrict(it) }) return false
+    return file.delete()
 }
 
 /**

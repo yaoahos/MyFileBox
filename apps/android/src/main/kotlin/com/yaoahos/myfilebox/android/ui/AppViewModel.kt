@@ -1100,6 +1100,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     internal var localScanPending = false
 
     /**
+     * 本地增删代次：每次 applyLocalDelta 就 +1。
+     *
+     * 全盘扫描在删除之前开始、删除之后才返回时，拿回来的是删除前的旧快照；
+     * 直接写回会把刚删掉的条目又塞回 photos / recentFiles，界面表现为「回收站有、
+     * 首页图片分类还有、点开报错」。refreshLocal 写入前比对代次，变了就丢弃旧快照重扫。
+     */
+    internal var localMutationSeq = 0L
+
+    /**
      * 群晖首页的冷启动预热是否在跑（见 [AppViewModel.bootstrapSyno]）。
      *
      * restoreConnectionsOnLaunch 与页面挂载都会想拉一次共享列表，没有这个开关就会

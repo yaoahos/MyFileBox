@@ -535,8 +535,30 @@ internal fun AppViewModel.applyLocalDelta(
     ) {
         val removedPaths = removed.map { it.path.trimEnd('/') }.toSet() +
             removedFolders.map { it.path.trimEnd('/') }.toSet()
-        val files = state.localFiles.filterNot { it.path.trimEnd('/') in removedPaths } + addedFiles
-        val folders = state.localFolders.filterNot { it.path.trimEnd('/') in removedPaths } + addedFolders
+        // 文件夹删除后，它内部的文件条目也已经不在磁盘上：只按「路径完全相等」剔除会让
+        // 子文件继续留在 photos / recentFiles 等派生列表里，点开就是假权限错误。
+        val goneFolders = removedFolders.map { it.path.trimEnd('/') }.filter { it.isNotBlank() }
+        fun gone(raw: String): Boolean =
+            isRemovedLocalPath(raw, removedPaths, goneFolders)
+        val files = state.localFiles.filterNot { gone(it.path) } + addedFiles
+        val folders = state.localFolders.filterNot { gone(it.path) } + addedFolders
+        // 首页「图片」分类和「最近」不读 localFiles，各自读 photos / recentFiles / recentFast：
+        // 只清 localFiles 会让已移入回收站的照片继续挂在首页分类里，点开时文件已不在原路径
+        // （会走远端缓存失败分支，报「请确认…有读权限」的假权限错误）。
+        // 这里把所有同源派生列表一起就地剔除，不等全盘扫描。
+        val photos = state.photos.filterNot { gone(it.path) } +
+            addedFiles.filter { it.kind == FileKind.IMAGE }
+        if (removedPaths.isNotEmpty()) {
+            recentFast = recentFast.filterNot { gone(it.path) }
+        }
+        val recentFiles = state.recentFiles.filterNot { gone(it.path) } +
+            addedFiles.filter { !it.isFolder && it.modified > 0L && it.sizeBytes > 0L }
+        val localFavorites = state.localFavorites.filterNot {
+            gone(it.path) || gone(it.id)
+        }
+        // 每批本地增删推进一次代次：在途的全盘扫描若在删除前就开始，回来的是旧快照，
+        // 必须作废重扫，否则会把已删照片又写回 photos / recentFiles（列表有、点开报错）。
+        localMutationSeq++
         // 分类计数同步增减，首页分类卡数字立即正确。
         val counts = state.categoryCounts.toMutableMap()
         removed.forEach { e -> counts[e.kind] = ((counts[e.kind] ?: 0) - 1).coerceAtLeast(0) }
@@ -546,32 +568,120 @@ internal fun AppViewModel.applyLocalDelta(
         // 要等全盘扫描结束甚至手动刷新才消失。
         val browser = state.browser
         val category = browser?.takeIf { it.ctx == FileContext.LOCAL }?.localCategory
+        val snapshot = localSnapshotOf().copy(
+            files = files, photos = photos, folders = folders, counts = counts
+        )
+        // 分类页重算：图片走 photos，最近走刚删过的 recentFiles，其余走 files。
+        fun categoryItems(categoryName: String, page: BrowserState): List<FileEntry> {
+            val fresh = when (categoryName) {
+                "最近" -> recentFiles
+                "图片" -> photos
+                else -> filesForLocalCategory(categoryName, snapshot)
+            } ?: return page.items
+            return sortFiles(fresh, tabKey = "local")
+        }
         val browserItems = if (browser != null && browser.ctx == FileContext.LOCAL && category == null) {
-            val gone = removed.map { it.id }.toSet() + removedFolders.map { "folder:${it.path}" }.toSet()
-            browser.items.filterNot { it.id in gone } + addedFiles.filter {
+            browser.items.filterNot { gone(it.path) || gone(it.id) } + addedFiles.filter {
                 it.path.trimEnd('/').substringBeforeLast('/') == browser.location.trimEnd('/')
             }
         } else if (browser != null && category != null) {
-            val snapshot = localSnapshotOf().copy(files = files, folders = folders, counts = counts)
-            val fresh = filesForLocalCategory(category, snapshot)
-            if (fresh == null) browser.items
-            else if (category == "最近") fresh else sortFiles(fresh, tabKey = "local")
+            categoryItems(category, browser)
         } else browser?.items
+        // 返回栈里的每一页也是打开时的快照：删掉文件后按返回，旧页还会把已删条目带回来，
+        // 点开同样打不开。这里与当前页同一口径就地剔除，不依赖刷新是否完成。
+        val stack = state.browserStack.map { stackPage ->
+            val stackItems = if (stackPage.ctx == FileContext.LOCAL) {
+                when {
+                    stackPage.localCategory != null -> categoryItems(stackPage.localCategory, stackPage)
+                    stackPage.favorites -> mergeLocalFavorites(
+                        // 收藏页按集合重算：集合里已删的 key 前面已经清掉。
+                        folders.map { folderEntry(it) },
+                        files,
+                        localFavorites,
+                        state.prefs.favorites
+                    )
+                    else -> stackPage.items.filterNot { gone(it.path) || gone(it.id) } + addedFiles.filter {
+                        it.path.trimEnd('/').substringBeforeLast('/') == stackPage.location.trimEnd('/')
+                    }
+                }
+            } else {
+                stackPage.items
+            }
+            stackPage.copy(items = stackItems)
+        }
         state = state.copy(
             localFiles = files,
+            photos = photos,
             localFolders = folders,
+            recentFiles = recentFiles,
+            localFavorites = localFavorites,
             categoryCounts = counts,
             browser = browser?.copy(items = browserItems ?: browser.items),
+            browserStack = stack,
             // 本地文件增删后，搜索结果不能再留着旧条目：`localSearchResults` 是
             // 一次遍历的快照，删除 / 新建 / 还原后不会自动更新，用户会看到
             // 「刚删掉的文件还在搜索结果里」。这里按同一批增删就地修一遍，
             // 省掉一次全盘重扫（重扫要几百毫秒到几秒，而且会把滚动位置顶掉）。
             localSearchResults = state.localSearchResults
-                .filterNot { it.path.trimEnd('/') in removedPaths }
+                .filterNot { gone(it.path) }
                 .plus(addedFiles)
         )
         // 后台校准全量数据（不阻塞 UI）。
         refreshLocal()
+    }
+
+
+/**
+ * 删除后判断路径是否已不属于本地：精确命中删除项，或位于被删文件夹之下。
+ *
+ * 单独抽成纯函数便于单测：删文件夹时其内部文件也必须算「已不在」，否则
+ * photos / recentFiles 会继续保留子文件，点开时报出与事实不符的权限提示。
+ */
+internal fun isRemovedLocalPath(raw: String, removedPaths: Set<String>, goneFolders: List<String>): Boolean {
+    val p = raw.trimEnd('/')
+    if (p.isEmpty()) return false
+    if (p in removedPaths) return true
+    return goneFolders.any { folder -> p == folder || p.startsWith("$folder/") }
+}
+
+
+/**
+ * 点开本地条目时发现文件已不在原路径：就地把它（以及同一次打开涉及的缺失项）
+ * 从所有本地派生缓存里摘掉，避免列表一直留着点开报错的「幽灵条目」。
+ *
+ * 这是 [applyLocalDelta] 的精简版：不触发重扫、不加计数，只做剔除与代次推进。
+ */
+internal fun AppViewModel.pruneMissingLocalEntries(missing: List<FileEntry>) {
+        if (missing.isEmpty()) return
+        val gonePaths = missing.map { it.path.trimEnd('/') }.filter { it.isNotBlank() }.toSet()
+        if (gonePaths.isEmpty()) return
+        fun FileEntry.missingGone(): Boolean = path.trimEnd('/') in gonePaths || id.trimEnd('/') in gonePaths
+        localMutationSeq++
+        val browser = state.browser
+        val filteredBrowser = browser?.let { page ->
+            if (page.ctx == FileContext.LOCAL && page.localCategory == null) {
+                page.copy(items = page.items.filterNot { it.missingGone() })
+            } else page
+        }
+        state = state.copy(
+            localFiles = state.localFiles.filterNot { it.missingGone() },
+            photos = state.photos.filterNot { it.missingGone() },
+            recentFiles = state.recentFiles.filterNot { it.missingGone() },
+            localFavorites = state.localFavorites.filterNot { it.missingGone() },
+            localSearchResults = state.localSearchResults.filterNot { it.missingGone() },
+            browser = filteredBrowser,
+            browserStack = state.browserStack.map { page ->
+                if (page.ctx == FileContext.LOCAL && page.localCategory == null) {
+                    page.copy(items = page.items.filterNot { it.missingGone() })
+                } else page
+            }
+        )
+        // recentFast 是普通字段（非 Compose State），修改后不影响重组，直接写回即可。
+        recentFast = recentFast.filterNot { it.missingGone() }
+        val subject = missing.first()
+        state = state.copy(
+            message = "「${subject.name}」已不在原位置（可能已被删除或移入回收站）"
+        )
     }
 
 
