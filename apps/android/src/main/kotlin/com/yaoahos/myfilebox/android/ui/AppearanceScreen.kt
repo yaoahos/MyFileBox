@@ -188,7 +188,7 @@ fun AppearanceScreen(state: MyFileBoxState, vm: AppViewModel) {
                                 interactionSource = wallpaperInteraction,
                                                 enabled = dynamicSupported
                             ) { vm.setDynamicColor(!theme.dynamic) }
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                            .padding(horizontal = 14.dp, vertical = SETTINGS_ROW_VERTICAL),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
@@ -234,7 +234,7 @@ fun AppearanceScreen(state: MyFileBoxState, vm: AppViewModel) {
             // ---------------------------------------------------------- 预置配色
             item {
                 SettingsSection("主题配色") {
-                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = SETTINGS_BLOCK_VERTICAL)) {
                         // 只有「真的在跟随壁纸」时才不标记任何色块。开着动态取色却取不到
                         // 壁纸色时，正在用哪个就在哪一组下面说明：预置色要标出那一块，
                         // 自定义色则在下面的输入框区提示，别在这里说「选中的配色」。
@@ -261,7 +261,7 @@ fun AppearanceScreen(state: MyFileBoxState, vm: AppViewModel) {
             // ---------------------------------------------------------- 自定义颜色
             item {
                 SettingsSection("自定义颜色") {
-                    Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = SETTINGS_BLOCK_VERTICAL)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             // 优先级：输入框里合法的新色值 > 当前真正生效的主色。
                             // 动过输入框就按输入里的颜色显示；输到一半（不足 6 位）退回生效色，

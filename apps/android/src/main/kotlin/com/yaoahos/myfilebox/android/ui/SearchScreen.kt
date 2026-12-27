@@ -568,20 +568,21 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
                             // 网络端固定只搜一个连接，由下面的候选列表直接选。
                             // 本地 / 群晖保留「所有位置」：本地是一次磁盘遍历，群晖由 NAS
                             // 自己搜，跨多个根的成本都可以接受。
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { pendingFolder = "all"; pendingLabel = "所有位置" }
-                                    .padding(vertical = 6.dp, horizontal = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            DialogOptionRow(
+                                vertical = 10.dp,
+                                onClick = { pendingFolder = "all"; pendingLabel = "所有位置" }
                             ) {
                                 Icon(Icons.Outlined.Folder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                                 Text("所有位置", fontSize = 14.sp, modifier = Modifier.weight(1f).padding(start = 10.dp))
-                                RadioButton(
-                                    selected = pendingFolder == "all",
-                                    onClick = { pendingFolder = "all"; pendingLabel = "所有位置" },
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                androidx.compose.runtime.CompositionLocalProvider(
+                                    androidx.compose.material3.LocalMinimumInteractiveComponentSize provides 0.dp
+                                ) {
+                                    RadioButton(
+                                        selected = pendingFolder == "all",
+                                        onClick = null,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
                             }
                         }
                         // 根目录候选要真去列一次 /sdcard：放在组合里会被每次重组（改选中项、
@@ -612,18 +613,15 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
                         } else {
                             rows.forEach { dest ->
                                 val value = vm.searchFolderValueOf(dest, atTop)
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            pickerStack = pickerStack + listOfNotNull(current)
-                                            pickerCurrent = dest
-                                            // 进入目录时自动勾选该目录，未手动勾选时默认就是当前目录。
-                                            pendingFolder = value
-                                            pendingLabel = dest.label
-                                        }
-                                        .padding(vertical = 6.dp, horizontal = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                DialogOptionRow(
+                                    vertical = 10.dp,
+                                    onClick = {
+                                        pickerStack = pickerStack + listOfNotNull(current)
+                                        pickerCurrent = dest
+                                        // 进入目录时自动勾选该目录，未手动勾选时默认就是当前目录。
+                                        pendingFolder = value
+                                        pendingLabel = dest.label
+                                    }
                                 ) {
                                     Icon(
                                         Icons.Outlined.Folder, null,
@@ -634,11 +632,15 @@ fun SearchScreen(state: MyFileBoxState, vm: AppViewModel) {
                                         Text(dest.label, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(dest.meta, fontSize = 12.sp, color = MutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
-                                    RadioButton(
-                                        selected = pendingFolder == value,
-                                        onClick = { pendingFolder = value; pendingLabel = dest.label },
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                    androidx.compose.runtime.CompositionLocalProvider(
+                                        androidx.compose.material3.LocalMinimumInteractiveComponentSize provides 0.dp
+                                    ) {
+                                        RadioButton(
+                                            selected = pendingFolder == value,
+                                            onClick = null,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

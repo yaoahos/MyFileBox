@@ -501,6 +501,7 @@ fun FilterDialog(
                 ) {
                     presets.forEach { (label, value) ->
                         val on = ext.trim() == value
+                        val chipInteraction = remember { MutableInteractionSource() }
                         Text(
                             label,
                             fontSize = 11.sp,
@@ -509,10 +510,15 @@ fun FilterDialog(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(9.dp))
                                 .background(
-                                    if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                    if (on) selectedRowBackground()
                                     else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
                                 )
-                                .clickable { ext = if (on) "" else value }
+                                .pressFeedback(chipInteraction, radius = 9.dp, useCardHighlight = false)
+                                .hapticClickable(
+                                    interactionSource = chipInteraction,
+                                    indication = null,
+                                    onClick = { ext = if (on) "" else value }
+                                )
                                 .padding(horizontal = 9.dp, vertical = 5.dp)
                         )
                     }

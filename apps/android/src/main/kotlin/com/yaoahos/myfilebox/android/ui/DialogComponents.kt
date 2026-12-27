@@ -69,7 +69,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -161,6 +160,7 @@ fun CompressDialog(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("zip" to "ZIP", "7z" to "7Z").forEach { (value, label) ->
                 val active = format == value
+                val formatInteraction = remember { MutableInteractionSource() }
                 // 用户 2026-12-17：「弹窗中的选项（如压缩格式）也加上底色，切换时不要跳来跳去」。
                 //
                 // 原来这里没有任何底色：未选中是透明、选中只是文字换成主色 + 一个勾。
@@ -180,7 +180,12 @@ fun CompressDialog(
                             if (active) segmentTrackColor()
                             else MaterialTheme.colorScheme.surfaceContainerLowest
                         )
-                        .clickable { format = value },
+                        .pressFeedback(formatInteraction, radius = 14.dp, useCardHighlight = false)
+                        .hapticClickable(
+                            interactionSource = formatInteraction,
+                            indication = null,
+                            onClick = { format = value }
+                        ),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -229,20 +234,16 @@ fun ExtractDialog(
         title = { Text("解压", fontWeight = FontWeight.Bold) },
         text = {
             Column {
-                Row(
-                    Modifier.fillMaxWidth().clickable { pickMode = "here" }.padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(selected = pickMode == "here", onClick = { pickMode = "here" })
-                    Text("解压到当前文件夹", fontSize = 12.sp)
-                }
-                Row(
-                    Modifier.fillMaxWidth().clickable { pickMode = "pick" }.padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(selected = pickMode == "pick", onClick = { pickMode = "pick" })
-                    Text("解压到指定文件夹", fontSize = 12.sp)
-                }
+                DialogRadioRow(
+                    label = "解压到当前文件夹",
+                    selected = pickMode == "here",
+                    onClick = { pickMode = "here" }
+                )
+                DialogRadioRow(
+                    label = "解压到指定文件夹",
+                    selected = pickMode == "pick",
+                    onClick = { pickMode = "pick" }
+                )
                 if (pickMode == "pick") {
                     // 面包屑（清单 12/19）：点哪层回哪层；无「上一级」。
                     val segments = buildList {
@@ -277,9 +278,9 @@ fun ExtractDialog(
                             .heightIn(max = 220.dp)
                     ) {
                         items(subfolders) { (path, name) ->
-                            Row(
-                                Modifier.fillMaxWidth().clickable { pickPath = path }.padding(vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            DialogOptionRow(
+                                vertical = 8.dp,
+                                onClick = { pickPath = path }
                             ) {
                                 Icon(
                                     Icons.Outlined.Folder,
@@ -287,7 +288,7 @@ fun ExtractDialog(
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp)
                                 )
-                                Text(name, fontSize = 12.sp, modifier = Modifier.padding(start = 7.dp))
+                                Text(name, fontSize = 12.sp, modifier = Modifier.padding(start = 10.dp))
                             }
                         }
                     }
@@ -345,9 +346,24 @@ fun ExtractConflictDialog(
                         Text("等 ${prompt.conflicts.size} 个", fontSize = 11.sp, color = MutedText)
                     }
                 }
-                ConflictOption("覆盖已有文件", "用压缩包里的版本替换，原文件会丢", ExtractConflict.OVERWRITE, choice) { choice = it }
-                ConflictOption("跳过同名文件", "只解压其余文件，已有的不动", ExtractConflict.SKIP, choice) { choice = it }
-                ConflictOption("两份都保留", "新解出的自动改名，加 (1)", ExtractConflict.KEEP_BOTH, choice) { choice = it }
+                DialogRadioRow(
+                    label = "覆盖已有文件",
+                    subtitle = "用压缩包里的版本替换，原文件会丢",
+                    selected = choice == ExtractConflict.OVERWRITE,
+                    onClick = { choice = ExtractConflict.OVERWRITE }
+                )
+                DialogRadioRow(
+                    label = "跳过同名文件",
+                    subtitle = "只解压其余文件，已有的不动",
+                    selected = choice == ExtractConflict.SKIP,
+                    onClick = { choice = ExtractConflict.SKIP }
+                )
+                DialogRadioRow(
+                    label = "两份都保留",
+                    subtitle = "新解出的自动改名，加 (1)",
+                    selected = choice == ExtractConflict.KEEP_BOTH,
+                    onClick = { choice = ExtractConflict.KEEP_BOTH }
+                )
             }
         },
         confirmButton = { DialogTextButton(text = "解压", recommended = true, onClick = { onChoose(choice) }) },
@@ -389,30 +405,6 @@ fun ExtractPasswordDialog(
 }
 
 private const val DEFAULT_EXTRACT_PASSWORD_MESSAGE = "该压缩包已加密，请输入密码"
-
-@Composable
-private fun ConflictOption(
-    title: String,
-    subtitle: String,
-    value: ExtractConflict,
-    selected: ExtractConflict,
-    onSelect: (ExtractConflict) -> Unit
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .clickable { onSelect(value) }
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        RadioButton(selected = selected == value, onClick = { onSelect(value) })
-        Column(Modifier.padding(start = 2.dp)) {
-            Text(title, fontSize = 12.sp)
-            Text(subtitle, fontSize = 11.sp, color = MutedText, lineHeight = 15.sp)
-        }
-    }
-}
 
 /**
  * 单文件 / 文件夹重命名对话框（清单 8：移除批量模板，只保留单个重命名）。
@@ -615,20 +607,12 @@ fun LocalTreePickerDialog(
                     }
                     items(entries, key = { it.absolutePath }) { entry ->
                         val checked = entry.absolutePath in selected
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    if (checked) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-                                    else Color.Transparent
-                                )
-                                .clickable {
-                                    if (entry.isDirectory) path = entry.absolutePath
-                                    else pick(entry.absolutePath)
-                                }
-                                .padding(vertical = 8.dp, horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        DialogOptionRow(
+                            vertical = 10.dp,
+                            onClick = {
+                                if (entry.isDirectory) path = entry.absolutePath
+                                else pick(entry.absolutePath)
+                            }
                         ) {
                             Icon(
                                 if (entry.isDirectory) Icons.Outlined.Folder else Icons.AutoMirrored.Outlined.InsertDriveFile,

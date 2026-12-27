@@ -671,16 +671,25 @@ val SETTINGS_CARD_RADIUS = 19.dp
 val SETTINGS_CARD_SHAPE = RoundedCornerShape(SETTINGS_CARD_RADIUS)
 
 /**
- * 多选勾标记：主题色**实心圆 + 白色实心勾**。
+ * 设置类页面（设置 / 备份与同步 / 外观 / 关于）选项行的统一垂直内边距。
  *
- * 用户 2026-12-18：「多选时的对勾为什么感觉底部有遮挡」。根因是原先直接用
- * `Icons.Filled.CheckCircle` 并 tint 成主题色——这个图标的勾是**镂空**的，
- * tint 后镂空处是透明的，会透出底下同为蓝色的文件夹图标 / 缩略图，勾与底
- * 同色，视觉上就像「勾被遮住了一块、底部发暗」。
+ * 原来各页面各写一套：设置行与备份行 10dp、外观行 11dp、关于正文块 13dp，
+ * 同属「设置里的选项」却高低不一，且整体偏松。统一收窄到 8dp。
+ */
+val SETTINGS_ROW_VERTICAL = 8.dp
+
+/** 设置类页面说明文字块的统一垂直内边距（略大于选项行，用于成段说明）。 */
+val SETTINGS_BLOCK_VERTICAL = 10.dp
+
+/**
+ * 多选勾标记：主题色**实心圆角方框 + 白色实心勾**。
  *
- * 现在改成两层：不透明的 primary 圆底 + `Icons.Filled.Check` 白色实心勾，
- * 勾落在实底上不再透出下方内容；外圈再补一圈表面色描边，贴在彩色缩略图上
- * 也能一眼分出边界。日间夜间都走 [readableOn] 的同款口径选勾色。
+ * 用户 2026-12-27：「列表展示时选择框改为方框」。原先是实心圆（`CircleShape`），
+ * 圆形在文件列表里容易被读成「单选 / 单选项」。改成圆角方框后与常见多选框一致。
+ *
+ * 用户 2026-12-18 曾指出「多选时的对勾底部有遮挡」：早年直接用 `Icons.Filled.CheckCircle`
+ * 并 tint 成主题色——该图标的勾是**镂空**的，会透出下方与底色同色的图标。现在仍是
+ * 两层：不透明 primary 底 + `Icons.Filled.Check` 实心勾，外圈表面色描边贴缩略图也分得清。
  */
 @Composable
 fun SelectedCheck(
@@ -690,12 +699,14 @@ fun SelectedCheck(
     val primary = MaterialTheme.colorScheme.primary
     val surface = MaterialTheme.colorScheme.surface
     val checkColor = if (primary.luminance() > 0.55f) Color(0xFF101828) else Color.White
+    // 方框圆角取边长的 24%：20dp 约 4.8dp，既明显是方框又不过分生硬，与界面 8~12dp 圆角成族。
+    val boxShape = RoundedCornerShape(size * 0.24f)
     Box(
         modifier
             .size(size)
-            .clip(CircleShape)
+            .clip(boxShape)
             .background(primary)
-            .border(1.5.dp, surface, CircleShape),
+            .border(1.5.dp, surface, boxShape),
         contentAlignment = Alignment.Center
     ) {
         Icon(

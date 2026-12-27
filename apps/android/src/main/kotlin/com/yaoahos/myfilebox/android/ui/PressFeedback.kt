@@ -604,7 +604,7 @@ fun rememberFlashClick(onClick: () -> Unit): () -> Unit {
  * `DropdownMenuItem` 的 48dp 最小高与 4dp 圆角，把按压反馈换成全局口径，
  * 并把「图标 + 文字」作为一个整体在菜单内水平居中：
  * 图标槽与实际 18dp 图标等宽（不再多出 3dp 空白），图标与文字间距 10dp，
- * 左右内边距同为 14dp，使整体左右两侧留白对称。
+ * 左侧 14dp、右侧 20dp，右侧多留 6dp，避免菜单项贴右侧边界显得局促。
  */
 @Composable
 fun PressableDropdownMenuItem(
@@ -620,7 +620,7 @@ fun PressableDropdownMenuItem(
             .heightIn(min = 48.dp)
             .hapticClickable(interactionSource = interaction, enabled = enabled, onClick = onClick)
             .pressFeedback(interaction, radius = 4.dp, enabled = enabled)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(start = 14.dp, top = 8.dp, end = 20.dp, bottom = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(

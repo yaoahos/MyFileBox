@@ -255,7 +255,7 @@ fun SettingsScreen(
                 SettingRow(
                     Icons.Outlined.Apps,
                     "排列与排序应用到所有层级",
-                    "关闭后每个文件夹单独生效，开启后对所有层级生效",
+                    "关闭后每个文件夹单独生效",
                     onClick = { vm.setLayoutAllLevels(!state.prefs.layoutAllLevels) },
                     trailing = {
                         Switch(
@@ -428,6 +428,8 @@ fun SettingsScreen(
     }
     if (showCacheDays) {
         // 保留周期：0 = 永不自动清理，其余按天数在冷启动 / 回前台时清理。
+        // 选择即生效：点击某项直接写偏好并关闭，不再留「取消」按钮（原来「取消」
+        // 还被放到主按钮槽里，强调同「确定」的样式，与语义不符）。
         AlertDialog(
             onDismissRequest = { showCacheDays = false },
             title = { Text("自动清理缓存", fontWeight = FontWeight.Bold) },
@@ -439,34 +441,22 @@ fun SettingsScreen(
                         7 to "7 天后清理",
                         30 to "30 天后清理"
                     ).forEach { (days, label) ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    showCacheDays = false
-                                    vm.setCacheKeepDays(days)
-                                }
-                                .padding(vertical = 10.dp, horizontal = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = state.prefs.cacheKeepDays == days,
-                                onClick = {
-                                    showCacheDays = false
-                                    vm.setCacheKeepDays(days)
-                                }
-                            )
-                            Text(label, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp))
-                        }
+                        DialogRadioRow(
+                            label = label,
+                            selected = state.prefs.cacheKeepDays == days,
+                            onClick = {
+                                showCacheDays = false
+                                vm.setCacheKeepDays(days)
+                            }
+                        )
                     }
                 }
             },
-            confirmButton = { DialogTextButton(text = "取消", onClick = { showCacheDays = false }) }
+            confirmButton = {}
         )
     }
     if (showRecycleDays) {
-        // 回收站保留周期：0 = 永不自动清理，其余按天数彻底删除。
+        // 回收站保留周期：0 = 永不自动清理，其余按天数彻底删除。选择即生效，无取消按钮。
         AlertDialog(
             onDismissRequest = { showRecycleDays = false },
             title = { Text("回收站自动清理", fontWeight = FontWeight.Bold) },
@@ -484,34 +474,22 @@ fun SettingsScreen(
                         30 to "30 天后清理",
                         90 to "90 天后清理"
                     ).forEach { (days, label) ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    showRecycleDays = false
-                                    vm.setRecycleDays(days)
-                                }
-                                .padding(vertical = 10.dp, horizontal = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = state.prefs.recycleDays == days,
-                                onClick = {
-                                    showRecycleDays = false
-                                    vm.setRecycleDays(days)
-                                }
-                            )
-                            Text(label, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp))
-                        }
+                        DialogRadioRow(
+                            label = label,
+                            selected = state.prefs.recycleDays == days,
+                            onClick = {
+                                showRecycleDays = false
+                                vm.setRecycleDays(days)
+                            }
+                        )
                     }
                 }
             },
-            confirmButton = { DialogTextButton(text = "取消", onClick = { showRecycleDays = false }) }
+            confirmButton = {}
         )
     }
     if (showConcurrency) {
-        // 下载并发数：1 最省资源、6 最快（弱网/机械盘 NAS 建议 2~3）。
+        // 下载并发数：1 最省资源、6 最快（弱网/机械盘 NAS 建议 2~3）。选择即生效，无取消按钮。
         AlertDialog(
             onDismissRequest = { showConcurrency = false },
             title = { Text("下载并发数", fontWeight = FontWeight.Bold) },
@@ -524,38 +502,22 @@ fun SettingsScreen(
                         modifier = Modifier.padding(bottom = 6.dp)
                     )
                     (1..6).forEach { n ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    showConcurrency = false
-                                    vm.setDownloadConcurrency(n)
-                                }
-                                .padding(vertical = 10.dp, horizontal = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = state.prefs.downloadConcurrency == n,
-                                onClick = {
-                                    showConcurrency = false
-                                    vm.setDownloadConcurrency(n)
-                                }
-                            )
-                            Text(
-                                "$n 个文件同时下载" + when (n) {
-                                    1 -> "（最稳，速度最慢）"
-                                    6 -> "（最快，对 NAS 压力最大）"
-                                    else -> ""
-                                },
-                                fontSize = 13.sp,
-                                modifier = Modifier.padding(start = 4.dp)
-                            )
-                        }
+                        DialogRadioRow(
+                            label = "$n 个文件同时下载" + when (n) {
+                                1 -> "（最稳，速度最慢）"
+                                6 -> "（最快，对 NAS 压力最大）"
+                                else -> ""
+                            },
+                            selected = state.prefs.downloadConcurrency == n,
+                            onClick = {
+                                showConcurrency = false
+                                vm.setDownloadConcurrency(n)
+                            }
+                        )
                     }
                 }
             },
-            confirmButton = { DialogTextButton(text = "取消", onClick = { showConcurrency = false }) }
+            confirmButton = {}
         )
     }
     if (chooseDownload) {
@@ -898,7 +860,9 @@ private fun ReorderableRow(
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 7.dp),
+                // 与设置页普通选项行同一口径的垂直内边距（原先 7dp 比其它行小 1dp，
+                // 同一张卡片里两种行高读起来忽高忽低）。
+                .padding(horizontal = 12.dp, vertical = SETTINGS_ROW_VERTICAL),
             verticalAlignment = Alignment.CenterVertically
         ) {
             content(handleModifier)
@@ -1178,7 +1142,7 @@ private fun SettingRow(icon: ImageVector, title: String, subtitle: String, onCli
                         )
                 } else Modifier
             )
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = SETTINGS_ROW_VERTICAL),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -1230,6 +1194,8 @@ private fun themeSubtitle(mode: ThemeMode): String = when (mode) {
 @Composable
 fun AboutScreen(vm: AppViewModel) {
     var showLicenses by remember { mutableStateOf(false) }
+    var showUpdateChannel by remember { mutableStateOf(false) }
+    val updateChannel = com.yaoahos.myfilebox.android.update.UpdateChannel.fromKey(vm.state.prefs.updateChannel)
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         // 返回箭头固定（3.9.16），不随内容滚走。
         SubPageHeader("关于", { vm.closeScreen() }) { HeaderOverflow(vm, hideNavigation = true, showSettings = false) }
@@ -1276,7 +1242,7 @@ fun AboutScreen(vm: AppViewModel) {
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 17.sp,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = SETTINGS_BLOCK_VERTICAL)
                 )
             }
         }
@@ -1288,13 +1254,14 @@ fun AboutScreen(vm: AppViewModel) {
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 17.sp,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = SETTINGS_BLOCK_VERTICAL)
                 )
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .hapticClickable { showLicenses = true }
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                        // 「查看完整许可」是一行可点的选项：与设置行同一口径。
+                        .padding(horizontal = 14.dp, vertical = SETTINGS_ROW_VERTICAL),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("查看完整许可", fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
@@ -1324,6 +1291,15 @@ fun AboutScreen(vm: AppViewModel) {
                         )
                     }
                 )
+                // 更新渠道位于「启动时检查更新」与「检查更新」之间，与 MyPurePlayer
+                // 关于页的更新区块同序：先选从哪查，再发起检查。默认 Gitee（国内直连），
+                // 检查或下载失败时自动回退另一渠道。
+                SettingRow(
+                    Icons.Outlined.Cloud,
+                    "更新渠道",
+                    updateChannel.label,
+                    onClick = { showUpdateChannel = true }
+                )
                 SettingRow(
                     Icons.Outlined.Refresh,
                     "检查更新",
@@ -1339,6 +1315,30 @@ fun AboutScreen(vm: AppViewModel) {
             }
         }
         }
+    }
+    if (showUpdateChannel) {
+        // 渠道单选：沿用设置页其它单选框的 AlertDialog + RadioButton 行，点选即切换并关闭。
+        AlertDialog(
+            onDismissRequest = { showUpdateChannel = false },
+            title = { Text("更新渠道", fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    com.yaoahos.myfilebox.android.update.UpdateChannel.entries.forEach { channel ->
+                        DialogRadioRow(
+                            label = channel.label,
+                            selected = updateChannel == channel,
+                            subtitle = channel.summary,
+                            onClick = {
+                                showUpdateChannel = false
+                                vm.setUpdateChannel(channel.key)
+                            }
+                        )
+                    }
+                }
+            },
+            // 选择即生效：点渠道直接切换并关闭，不再保留「取消」按钮。
+            confirmButton = {}
+        )
     }
     if (showLicenses) {
         LicenseDialog(onDismiss = { showLicenses = false })
@@ -1483,7 +1483,7 @@ private fun AboutSection(title: String, body: String) {
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             lineHeight = 17.sp,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = SETTINGS_BLOCK_VERTICAL)
         )
     }
 }

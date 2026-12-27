@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -42,6 +43,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -49,6 +51,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -359,25 +362,14 @@ fun BackupSyncScreen(state: MyFileBoxState, vm: AppViewModel) {
             text = {
                 Column {
                     SyncInterval.entries.forEach { option ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    intervalDialog = false
-                                    vm.setSyncInterval(option.hours)
-                                }
-                                .padding(vertical = 10.dp, horizontal = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = state.sync.interval == option,
-                                onClick = {
-                                    intervalDialog = false
-                                    vm.setSyncInterval(option.hours)
-                                }
-                            )
-                            Text(option.label, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp))
-                        }
+                        DialogRadioRow(
+                            label = option.label,
+                            selected = state.sync.interval == option,
+                            onClick = {
+                                intervalDialog = false
+                                vm.setSyncInterval(option.hours)
+                            }
+                        )
                     }
                     Text(
                         "后台按周期上传本机配置，省电策略下可能延后。",
@@ -387,7 +379,8 @@ fun BackupSyncScreen(state: MyFileBoxState, vm: AppViewModel) {
                     )
                 }
             },
-            confirmButton = { DialogTextButton(text = "取消", onClick = { intervalDialog = false }) }
+            // 选择即生效：点周期直接写偏好并关闭，不再保留「取消」按钮。
+            confirmButton = {}
         )
     }
 
@@ -632,7 +625,7 @@ private fun BackupRow(
                     onClick = onClick
                 ) else Modifier
             )
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = SETTINGS_ROW_VERTICAL),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -656,7 +649,7 @@ private fun Hint(text: String) {
         fontSize = 12.sp,
         color = MutedText,
         lineHeight = 17.sp,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = SETTINGS_BLOCK_VERTICAL)
     )
 }
 
@@ -750,20 +743,22 @@ private fun CloudRestoreDialog(
                         ) {
                             files.forEach { file ->
                                 val on = file.fileName == selected
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(
-                                            if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-                                            else Color.Transparent
-                                        )
-                                        .clickable { selected = file.fileName }
-                                        .padding(horizontal = 4.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                DialogOptionRow(
+                                    vertical = 10.dp,
+                                    onClick = { selected = file.fileName }
                                 ) {
-                                    RadioButton(selected = on, onClick = { selected = file.fileName })
-                                    Column(Modifier.weight(1f).padding(start = 2.dp)) {
+                                    CompositionLocalProvider(
+                                        LocalMinimumInteractiveComponentSize provides 0.dp
+                                    ) {
+                                        RadioButton(
+                                            selected = on,
+                                            onClick = null,
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .offset(x = (-2).dp)
+                                        )
+                                    }
+                                    Column(Modifier.weight(1f).padding(start = 14.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
                                                 // 设备名单独一行；短码挪到第二行。名字长的机型

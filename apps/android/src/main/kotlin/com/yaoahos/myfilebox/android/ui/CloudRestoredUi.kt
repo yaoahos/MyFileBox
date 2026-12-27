@@ -390,18 +390,18 @@ fun CloudRestoredDialog(
                 // 按钮回到 M3 自带的槽位（不自绘），只压缩高度约束以消除上下留白。
             }
         },
+        // 「忽略」是可用但不推荐：不删任何文件，只是不再提示这条。引到二次确认（confirmClear）。
+        // 以前「取消」被放进 confirmButton 槽、「忽略」放进 dismissButton 且带 neutral，
+        // 槽位与语义反了——主槽位上的取消看起来像置灰的次要按钮。现在「忽略」回主槽位、
+        // 取消回次槽位，且两者都用完整对比度的可用态样式，不再靠灰字/降透明度表达「不推荐」。
         confirmButton = {
-            DialogTextButton(text = "取消", onClick = onDismiss)
-        },
-        // 「忽略」是可用但不推荐：不删任何文件，只是不再提示这条。
-        // 用中性灰而不是错误红（红=危险），也不用主色蓝（蓝=推荐）。
-        dismissButton = {
             DialogTextButton(
                 text = "忽略",
                 neutral = true,
                 onClick = { confirmClear = true }
             )
-        }
+        },
+        dismissButton = { DialogTextButton(text = "取消", onClick = onDismiss) }
     )
 }
 
