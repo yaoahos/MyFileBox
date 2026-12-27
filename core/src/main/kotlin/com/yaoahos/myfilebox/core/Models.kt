@@ -151,7 +151,12 @@ data class AppPrefs(
      * 「始终用某个应用打开」的记忆：key = audio / video / image / 具体 mime，value = 包名。
      * 空 = 每次都弹「打开方式」让用户选。
      */
-    val openDefaults: Map<String, String> = emptyMap()
+    val openDefaults: Map<String, String> = emptyMap(),
+    /**
+     * 更新渠道：默认 Gitee（国内直连），可切到 GitHub（Releases）；
+     * 检查更新与下载失败时都会自动回退另一渠道。键名 `gitee` / `github`。
+     */
+    val updateChannel: String = "gitee"
 )
 
 /**

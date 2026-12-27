@@ -16,7 +16,9 @@ data class UpdateInfo(
     val notes: String,
     val apkUrl: String,
     val pageUrl: String,
-    val size: Long
+    val size: Long,
+    /** 实际命中并返回该版本信息的更新渠道，用于检查提示中仅标注实际检查渠道。 */
+    val channel: UpdateChannel = UpdateChannel.GITEE
 )
 
 /**

@@ -201,7 +201,9 @@ internal fun AppViewModel.loadPrefs(): AppPrefs {
                         if (pkg.isNotBlank()) put(key, pkg)
                     }
                 }
-            }.getOrDefault(emptyMap())
+            }.getOrDefault(emptyMap()),
+            updateChannel = com.yaoahos.myfilebox.android.update.UpdateChannel
+                .fromKey(prefsStore.getString("update_channel", null)).key
         )
     }
 
@@ -573,6 +575,7 @@ private fun AppViewModel.writePrefsSnapshot(
             .putString("open_defaults", JSONObject().apply {
                 prefs.openDefaults.forEach { (key, value) -> put(key, value) }
             }.toString())
+            .putString("update_channel", prefs.updateChannel)
         // If encryption fails we keep the previous stored value instead of
         // writing plaintext or wiping the user's saved connections.
         // connectionsLocked 同理：本次启动根本没读出旧连接，写回去等于把用户数据删掉。

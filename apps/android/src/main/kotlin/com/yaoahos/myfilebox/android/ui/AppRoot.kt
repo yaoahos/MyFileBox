@@ -568,7 +568,7 @@ fun MyFileBoxApp(viewModel: AppViewModel) {
                                 runCatching {
                                     updateUriHandler.openUri(
                                         info.pageUrl.ifBlank {
-                                            com.yaoahos.myfilebox.android.update.GitHubUpdater.RELEASES_PAGE
+                                            info.channel.releasesPage
                                         }
                                     )
                                 }
@@ -650,8 +650,13 @@ fun MyFileBoxApp(viewModel: AppViewModel) {
                             DialogPlainButton(
                                 text = "查看更早的版本",
                                 onClick = {
+                                    // 「查看更早的版本」跟随当前渠道：Gitee 用户去 Gitee 发布页，
+                                    // GitHub 用户去 GitHub 发布页；所选渠道不可用时仍有对应页面。
                                     runCatching {
-                                        uriHandler.openUri(com.yaoahos.myfilebox.android.update.GitHubUpdater.RELEASES_PAGE)
+                                        uriHandler.openUri(
+                                            com.yaoahos.myfilebox.android.update.UpdateChannel
+                                                .fromKey(state.prefs.updateChannel).releasesPage
+                                        )
                                     }
                                 }
                             )

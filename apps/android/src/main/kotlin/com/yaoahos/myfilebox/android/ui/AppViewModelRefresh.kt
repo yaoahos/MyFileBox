@@ -552,23 +552,46 @@ internal fun AppViewModel.setUpdateCheckStartup(enabled: Boolean) {
     }
 
 
+    /** 当前更新渠道：默认 Gitee，可切换 GitHub。 */
+internal fun AppViewModel.updateChannel(): com.yaoahos.myfilebox.android.update.UpdateChannel =
+        com.yaoahos.myfilebox.android.update.UpdateChannel.fromKey(state.prefs.updateChannel)
+
+    /** 切换更新渠道：只改偏好并持久化，下一次检查与更新日志立即按新渠道走。 */
+internal fun AppViewModel.setUpdateChannel(channelKey: String) {
+        val channel = com.yaoahos.myfilebox.android.update.UpdateChannel.fromKey(channelKey)
+        if (state.prefs.updateChannel == channel.key) return
+        state = state.copy(
+            prefs = state.prefs.copy(updateChannel = channel.key),
+            message = "已切换更新渠道：${channel.label}"
+        )
+        persist()
+    }
+
+
     /** 手动检查：有新版弹 updateInfo；没有/失败都给明确提示。自动检查静默。 */
 internal fun AppViewModel.checkForUpdate(manual: Boolean) {
         viewModelScope.launch {
             if (manual) state = state.copy(loading = true)
+            val selected = updateChannel()
             val result = runCatching {
-                withContext(Dispatchers.IO) { com.yaoahos.myfilebox.android.update.GitHubUpdater.fetchLatest() }
+                withContext(Dispatchers.IO) {
+                    com.yaoahos.myfilebox.android.update.GitHubUpdater.fetchLatest(selected)
+                }
             }
             if (manual) state = state.copy(loading = false)
             result.onSuccess { info ->
                 val current = com.yaoahos.myfilebox.android.BuildConfig.VERSION_NAME
+                // 提示里只标出实际命中的检查渠道（Gitee / GitHub）。
+                // 不再解释回退原因——括号里写一长串「XX 暂不可用，已自动回退 YY」
+                // 既喧宾夺主，也不是用户此时关心的信息；渠道名标出来即可。
+                val channelNote = "（${info.channel.label}）"
                 if (com.yaoahos.myfilebox.android.update.GitHubUpdater.isNewer(info.version, current)) {
                     state = state.copy(
                         updateInfo = info, updateError = null,
-                        message = if (manual) "发现新版本 ${info.version}" else null
+                        message = if (manual) "发现新版本 ${info.version} $channelNote" else null
                     )
                 } else if (manual) {
-                    state = state.copy(message = "当前已是最新版本 $current")
+                    state = state.copy(message = "当前已是最新版本 $current $channelNote")
                 }
                 prefsStore.edit().putLong("update_last_check", System.currentTimeMillis()).apply()
             }.onFailure { e ->
@@ -692,9 +715,10 @@ internal fun AppViewModel.loadUpdateLog() {
             updateLogLoading = true
         )
         viewModelScope.launch {
+            val selected = updateChannel()
             val remote = runCatching {
                 withContext(Dispatchers.IO) {
-                    com.yaoahos.myfilebox.android.update.GitHubUpdater.fetchReleases()
+                    com.yaoahos.myfilebox.android.update.GitHubUpdater.fetchReleases(selected)
                 }
             }.getOrNull()
             // 本地与远端合并后按版本号降序，最多 5 个版本（更早的走「查看更早的版本」）。

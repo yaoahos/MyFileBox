@@ -104,7 +104,7 @@ object ConfigBackup {
         "net_sort_key", "net_sort_dir"
     )
     private val DOWNLOAD_KEYS = listOf("download_folder", "download_concurrency", "cache_keep_days", "recycle_days")
-    private val UPDATE_KEYS = listOf("update_check_startup")
+    private val UPDATE_KEYS = listOf("update_check_startup", "update_channel")
 
     /** 备份文件名：MyFileBox-config-20261115-2025.mfbx */
     fun suggestedFileName(now: Long = System.currentTimeMillis()): String =

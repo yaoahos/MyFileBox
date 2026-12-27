@@ -102,6 +102,15 @@ class ConfigBackupPayloadTest {
     }
 
     @Test
+    fun `更新渠道随更新检查分区一起备份`() {
+        val data = payloadOf(sample + mapOf("update_channel" to "github")).getJSONObject("data")
+        val update = data.getJSONObject("update")
+        assertEquals("github", update.getString("update_channel"))
+        // 新键缺省时不应凭空写入默认值，由恢复方按本机现有值与默认 Gitee 兜底。
+        assertFalse(payloadOf(sample).getJSONObject("data").getJSONObject("update").has("update_channel"))
+    }
+
+    @Test
     fun `集合类型导出为数组`() {
         val local = payloadOf(sample).getJSONObject("data").getJSONObject("local")
         val hidden = local.getJSONArray("hidden_modules")
